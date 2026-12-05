@@ -1,0 +1,24 @@
+name: Android 11 isolated runtime
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/android11-runtime.yml'
+      - 'ci/android11-runtime.sh'
+permissions:
+  contents: read
+concurrency:
+  group: android11-runtime
+  cancel-in-progress: true
+jobs:
+  emulator-readiness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate script syntax
+        run: bash -n ci/android11-runtime.sh
+      - name: Boot and validate Android 11
+        run: bash ci/android11-runtime.sh
