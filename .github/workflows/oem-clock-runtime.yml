@@ -1,0 +1,29 @@
+name: Original OEM clock runtime
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/oem-clock-runtime.yml'
+      - 'ci/oem/**'
+permissions:
+  contents: read
+concurrency:
+  group: oem-clock-runtime
+  cancel-in-progress: true
+jobs:
+  original-clock-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify scripts
+        run: |
+          bash -n ci/android11-runtime.sh ci/oem/run.sh
+          python3 -m py_compile ci/oem/build_candidate.py
+          PYTHONPATH=ci/oem python3 -c 'import build_candidate as b; assert [b.sha(x) for x in b.metadata().values()]==b.EXPECTED'
+      - name: Boot emulator and test OEM clock
+        env:
+          P555_TEST_OEM: '1'
+        run: bash ci/android11-runtime.sh

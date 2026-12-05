@@ -81,3 +81,6 @@ assert len(data)>4096
 print(f"PASS: Android 11 Settings launch and {w}x{h} framebuffer capture")
 PY
 printf '%s\n' '### Android 11 infrastructure' 'API 30 boot, Settings launch and framebuffer capture passed. No OEM application or physical device acceptance is implied.' >> "$GITHUB_STEP_SUMMARY"
+if [ "${P555_TEST_OEM:-0}" = 1 ]; then
+  bash ci/oem/run.sh
+fi
