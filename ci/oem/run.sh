@@ -19,8 +19,10 @@ if [ ! -x "$manager" ]; then manager="$(command -v sdkmanager)"; fi
 ( set +o pipefail; yes | "$manager" "platforms;android-30" "build-tools;35.0.0" )
 bt="$sdk/build-tools/35.0.0"
 jar="$sdk/platforms/android-30/android.jar"
-donor='https://dumps.tadiphone.dev/dumps/nothing/spacewar/plain/system_ext/priv-app/SearchLauncherQuickStep/SearchLauncherQuickStep.apk?h=qssi-user-12-SKQ1.211230.001-1657023912-release-keys'
-curl --fail --location --retry 2 --max-time 180 --proto '=https' --proto-redir '=https' --output "$w/original.apk" "$donor"
+# Preflight fetched the exact donor before allocating an emulator.
+test -n "$P555_DONOR"
+test -f "$P555_DONOR"
+cp -- "$P555_DONOR" "$w/original.apk"
 echo "2600b08224d2877ccf2b09ac84bebb1ce02374956a2ff1748817f69761506a1e  $w/original.apk" | sha256sum -c -
 mkdir -p "$w/bootstrap/classes" "$w/bootstrap/dex" "$w/host/classes" "$w/host/dex"
 javac --release 8 -classpath "$jar" -d "$w/bootstrap/classes" ci/oem/Bootstrap.java

@@ -21,9 +21,16 @@ jobs:
       - name: Verify scripts
         run: |
           bash -n ci/android11-runtime.sh ci/oem/run.sh
-          python3 -m py_compile ci/oem/build_candidate.py ci/oem/limit_bitmap.py
+          python3 -m py_compile ci/oem/build_candidate.py ci/oem/limit_bitmap.py ci/oem/fetch_donor.py
+          python3 ci/oem/fetch_donor.py --self-test
           PYTHONPATH=ci/oem python3 -c 'import build_candidate as b; assert [b.sha(x) for x in b.metadata().values()]==b.EXPECTED'
+      - name: Fetch and verify exact OEM donor before emulator allocation
+        run: python3 ci/oem/fetch_donor.py "$RUNNER_TEMP/p555-original.apk"
       - name: Boot emulator and test OEM clock
         env:
           P555_TEST_OEM: '1'
+          P555_DONOR: ${{ runner.temp }}/p555-original.apk
         run: bash ci/android11-runtime.sh
+      - name: Remove ephemeral OEM input
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/p555-original.apk"
