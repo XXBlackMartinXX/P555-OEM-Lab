@@ -26,7 +26,11 @@ mkdir -p "$w/bootstrap/classes" "$w/bootstrap/dex" "$w/host/classes" "$w/host/de
 javac --release 8 -classpath "$jar" -d "$w/bootstrap/classes" ci/oem/Bootstrap.java
 jar cf "$w/bootstrap.jar" -C "$w/bootstrap/classes" .
 "$bt/d8" --min-api 30 --lib "$jar" --output "$w/bootstrap/dex" "$w/bootstrap.jar"
-python3 ci/oem/build_candidate.py "$w/original.apk" "$w/bootstrap/dex/classes.dex" "$w/oem-unsigned.apk"
+python3 ci/oem/build_candidate.py "$w/original.apk" "$w/bootstrap/dex/classes.dex" "$w/oem-before-bitmap.apk"
+# Ubuntu Noble's packaged assembler/disassembler; no external executable from OEM.
+sudo apt-get update -qq
+sudo apt-get install -y --no-install-recommends libsmali-java=2.5.2.git2771eae-4
+python3 ci/oem/limit_bitmap.py "$w/oem-before-bitmap.apk" "$w/oem-unsigned.apk"
 javac --release 8 -classpath "$jar" -d "$w/host/classes" ci/oem/LabActivity.java
 jar cf "$w/host.jar" -C "$w/host/classes" .
 "$bt/d8" --min-api 30 --lib "$jar" --output "$w/host/dex" "$w/host.jar"

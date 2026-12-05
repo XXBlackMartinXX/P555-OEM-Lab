@@ -133,6 +133,8 @@ public final class LabActivity extends Activity {
                 if(!(((ImageView)v).getDrawable() instanceof BitmapDrawable))continue;
                 Bitmap b=((BitmapDrawable)((ImageView)v).getDrawable()).getBitmap();
                 if(b==null||b.getWidth()<16||b.getHeight()<16||b.getWidth()>4096||b.getHeight()>4096)continue;
+                if(b.getAllocationByteCount()>3145728 || (long)b.getWidth()*b.getHeight()>786432L)
+                    throw new IllegalStateException("widget exceeded tablet bitmap budget: "+b.getWidth()+"x"+b.getHeight()+" bytes="+b.getAllocationByteCount());
                 Bitmap copy=b.copy(Bitmap.Config.ARGB_8888,false);
                 if(copy==null)continue;
                 try {

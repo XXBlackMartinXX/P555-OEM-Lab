@@ -21,7 +21,7 @@ jobs:
       - name: Verify scripts
         run: |
           bash -n ci/android11-runtime.sh ci/oem/run.sh
-          python3 -m py_compile ci/oem/build_candidate.py
+          python3 -m py_compile ci/oem/build_candidate.py ci/oem/limit_bitmap.py
           PYTHONPATH=ci/oem python3 -c 'import build_candidate as b; assert [b.sha(x) for x in b.metadata().values()]==b.EXPECTED'
       - name: Boot emulator and test OEM clock
         env:
