@@ -20,12 +20,17 @@ jobs:
           persist-credentials: false
       - name: Verify scripts
         run: |
-          bash -n ci/android11-runtime.sh ci/oem/run.sh
-          python3 -m py_compile ci/oem/build_candidate.py ci/oem/limit_bitmap.py ci/oem/fetch_donor.py
+          bash -n ci/android11-runtime.sh ci/oem/run.sh ci/oem/prepare.sh
+          python3 -m py_compile ci/oem/build_candidate.py ci/oem/limit_bitmap.py ci/oem/fetch_donor.py ci/oem/static_field.py
+          python3 ci/oem/limit_bitmap.py --self-test
           python3 ci/oem/fetch_donor.py --self-test
           PYTHONPATH=ci/oem python3 -c 'import build_candidate as b; assert [b.sha(x) for x in b.metadata().values()]==b.EXPECTED'
       - name: Fetch and verify exact OEM donor before emulator allocation
         run: python3 ci/oem/fetch_donor.py "$RUNNER_TEMP/p555-original.apk"
+      - name: Build and qualify candidate before emulator allocation
+        env:
+          P555_DONOR: ${{ runner.temp }}/p555-original.apk
+        run: bash ci/oem/prepare.sh
       - name: Boot emulator and test OEM clock
         env:
           P555_TEST_OEM: '1'
@@ -33,4 +38,6 @@ jobs:
         run: bash ci/android11-runtime.sh
       - name: Remove ephemeral OEM input
         if: always()
-        run: rm -f -- "$RUNNER_TEMP/p555-original.apk"
+        run: |
+          rm -f -- "$RUNNER_TEMP/p555-original.apk"
+          rm -rf -- "$RUNNER_TEMP/p555-oem-qualified"

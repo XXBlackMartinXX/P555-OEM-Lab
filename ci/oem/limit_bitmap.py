@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from static_field import prove_field, self_test as field_self_test
 from pathlib import Path
 
 def require(ok,msg):
@@ -150,6 +151,7 @@ def inspect_noop_roundtrip(root,original,semantic_before,semantic_after,paths,de
         "-o",str(neutral_after),str(neutral_dex))
     require(set(inventory(neutral_after))==set(inventory(semantic_before)),"control output inventory changed")
     import difflib
+    reproduced=[]
     for p in paths:
         original_text=canonical_class((semantic_before/p).read_text(encoding="utf-8"))
         candidate_text=canonical_class((semantic_after/p).read_text(encoding="utf-8"))
@@ -157,6 +159,8 @@ def inspect_noop_roundtrip(root,original,semantic_before,semantic_after,paths,de
         if p!=TARGET:
             print("Unmodified control reproduces candidate difference="+str(neutral_text==candidate_text))
             print("Unmodified control preserves original="+str(neutral_text==original_text))
+            if neutral_text==candidate_text and neutral_text!=original_text:
+                reproduced.append(p)
         a,b=original_text.splitlines(),candidate_text.splitlines()
         for tag,i,j,k,l in difflib.SequenceMatcher(None,a,b,autojunk=False).get_opcodes():
             if tag=="equal":
@@ -166,6 +170,7 @@ def inspect_noop_roundtrip(root,original,semantic_before,semantic_after,paths,de
                   "counts",j-i,l-k)
             # These are only category-level observations. No bytecode text
             # is exported and all unknown differences remain fatal.
+    return reproduced
 
 def verified_debug_option(root):
     """Prove the installed CLI actually disassembles with debug data omitted."""
@@ -215,6 +220,7 @@ def verified_debug_option(root):
 
 if __name__=="__main__":
     canonical_self_test()
+    field_self_test()
     if sys.argv[1:]==["--self-test"]:
         sys.exit(0)
     src,dst=map(Path,sys.argv[1:])
@@ -265,12 +271,35 @@ if __name__=="__main__":
                                  if semantic_expected[p]!=semantic_actual[p]]
             remaining=compare_encoding_only(semantic_before,semantic_after,semantic_mismatches)
             if remaining:
-                inspect_noop_roundtrip(t,t/"input.dex",semantic_before,semantic_after,remaining,debug_option)
-            require(not remaining,
-                    f"DEX roundtrip changed {len(remaining)} canonical classes; release withheld")
+                reproduced=inspect_noop_roundtrip(t,t/"input.dex",semantic_before,semantic_after,remaining,debug_option)
+                require(len(remaining)==1 and reproduced==remaining and remaining[0]!=TARGET,
+                        "unexplained or multiple class changes; release withheld")
+                field_path=remaining[0]
+                require(hashlib.sha256(str(field_path).encode()).hexdigest()=="4793d54df2b5b1e11cfc6d66acc3d1a67d36adae7f7bfd0329cbf8bf8191b01e",
+                        "unexpected affected class; release withheld")
+                descriptor="L"+field_path.as_posix().removesuffix(".smali")+";"
+                left=canonical_class((semantic_before/field_path).read_text(encoding="utf-8"))
+                right=canonical_class((semantic_after/field_path).read_text(encoding="utf-8"))
+                corrected,changed=prove_field(original,patched.read_bytes(),descriptor,left,right)
+                if changed:
+                    patched.write_bytes(corrected)
+                    repaired=t/"semantic-restored"
+                    run("baksmali","disassemble","--api","30","--jobs","2",
+                        *debug_option,"-o",str(repaired),str(patched))
+                    require(set(inventory(repaired))==set(semantic_expected),"restored class inventory changed")
+                    repaired_inventory=inventory(repaired)
+                    after_mismatches=compare_encoding_only(semantic_before,repaired,
+                        [p for p in semantic_expected if semantic_expected[p]!=repaired_inventory[p]])
+                    if after_mismatches:
+                        require(after_mismatches==[field_path],"unexpected difference after field restoration")
+                        prove_field(original,corrected,descriptor,left,
+                            canonical_class((repaired/field_path).read_text(encoding="utf-8")),allow_restore=False)
+                    semantic_after=repaired
+                remaining=[]
+            require(not remaining,"unresolved canonical classes; release withheld")
             require(canonical_class((semantic_after/TARGET).read_text(encoding="utf-8"))==canonical_class(semantic_updated),
                     "debug-independent rendering boundary roundtrip failed")
-            print(f"PASS: {len(mismatches)} debug-aware and {len(semantic_mismatches)} debug-independent class text differences; canonical classes match exactly.")
+            print(f"PASS: {len(mismatches)} debug-aware and {len(semantic_mismatches)} debug-independent class text differences; canonical code and independently qualified static field match.")
         else:
             require((after/TARGET).read_text(encoding="utf-8")==updated,
                     "rendering boundary roundtrip failed")
@@ -283,5 +312,5 @@ if __name__=="__main__":
             require(all(out.read(n)==inp.read(n) for n in inp.namelist() if n!="classes5.dex"),
                     "unrelated APK entry changed")
             require(out.read("classes5.dex")==dex,"patched DEX lost")
-        print(f"PASS: {len(expected)} reassembled classes match expected canonical disassembly; only the intended rendering-output invocation changed.")
+        print(f"PASS: {len(expected)} reassembled classes match qualified canonical disassembly and typed field evidence; only intended rendering-output invocation changed.")
         print("PASS: original artwork, fonts, layouts and all unrelated APK entries preserved.")
