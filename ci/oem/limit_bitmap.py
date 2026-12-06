@@ -124,6 +124,49 @@ def compare_encoding_only(before,after,mismatches):
                   "; changed blocks="+str(len(changes)))
     return remaining
 
+def structural_shape(line):
+    # Never publish original OEM code or identifiers. Only report directive
+    # types, instruction mnemonics and token classes, not source operands.
+    s=line.strip()
+    if s.startswith("#"):
+        return "comment"
+    if s.startswith(":"):
+        return "label"
+    word=s.split(None,1)[0] if s else ""
+    if re.fullmatch(r"(?:\.[a-z][a-z-]*|[a-z][a-z0-9/-]*)",word):
+        return word
+    return "data"
+
+def inspect_noop_roundtrip(root,original,semantic_before,semantic_after,paths,debug_option):
+    # An unchanged roundtrip is a control, NOT permission to accept its drift.
+    # Test it independently using the same assembler, API and debug settings.
+    neutral=root/"neutral"
+    neutral_dex=root/"neutral.dex"
+    neutral_after=root/"neutral-after"
+    run("baksmali","disassemble","--api","30","--jobs","2","-o",str(neutral),str(original))
+    require(set(inventory(neutral))==set(inventory(semantic_before)),"control class inventory changed")
+    run("smali","assemble","--api","30","--jobs","2","-o",str(neutral_dex),str(neutral))
+    run("baksmali","disassemble","--api","30","--jobs","2",*debug_option,
+        "-o",str(neutral_after),str(neutral_dex))
+    require(set(inventory(neutral_after))==set(inventory(semantic_before)),"control output inventory changed")
+    import difflib
+    for p in paths:
+        original_text=canonical_class((semantic_before/p).read_text(encoding="utf-8"))
+        candidate_text=canonical_class((semantic_after/p).read_text(encoding="utf-8"))
+        neutral_text=canonical_class((neutral_after/p).read_text(encoding="utf-8"))
+        if p!=TARGET:
+            print("Unmodified control reproduces candidate difference="+str(neutral_text==candidate_text))
+            print("Unmodified control preserves original="+str(neutral_text==original_text))
+        a,b=original_text.splitlines(),candidate_text.splitlines()
+        for tag,i,j,k,l in difflib.SequenceMatcher(None,a,b,autojunk=False).get_opcodes():
+            if tag=="equal":
+                continue
+            print("Difference shape:",tag,"old", [structural_shape(x) for x in a[i:j]][:16],
+                  "new",[structural_shape(x) for x in b[k:l]][:16],
+                  "counts",j-i,l-k)
+            # These are only category-level observations. No bytecode text
+            # is exported and all unknown differences remain fatal.
+
 def verified_debug_option(root):
     """Prove the installed CLI actually disassembles with debug data omitted."""
     fixture=root/"debug-fixture"
@@ -221,6 +264,8 @@ if __name__=="__main__":
             semantic_mismatches=[p for p in semantic_expected
                                  if semantic_expected[p]!=semantic_actual[p]]
             remaining=compare_encoding_only(semantic_before,semantic_after,semantic_mismatches)
+            if remaining:
+                inspect_noop_roundtrip(t,t/"input.dex",semantic_before,semantic_after,remaining,debug_option)
             require(not remaining,
                     f"DEX roundtrip changed {len(remaining)} canonical classes; release withheld")
             require(canonical_class((semantic_after/TARGET).read_text(encoding="utf-8"))==canonical_class(semantic_updated),
