@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from archive_copy import write_candidate_archive, archive_self_test
 from static_field import prove_field, self_test as field_self_test
 from pathlib import Path
 
@@ -221,6 +222,7 @@ def verified_debug_option(root):
 if __name__=="__main__":
     canonical_self_test()
     field_self_test()
+    archive_self_test()
     if sys.argv[1:]==["--self-test"]:
         sys.exit(0)
     src,dst=map(Path,sys.argv[1:])
@@ -304,13 +306,6 @@ if __name__=="__main__":
             require((after/TARGET).read_text(encoding="utf-8")==updated,
                     "rendering boundary roundtrip failed")
         dex=patched.read_bytes()
-        with zipfile.ZipFile(dst,"x") as out:
-            for item in inp.infolist():
-                out.writestr(item,dex if item.filename=="classes5.dex" else inp.read(item.filename))
-        with zipfile.ZipFile(dst) as out:
-            require(out.testzip() is None and out.namelist()==inp.namelist(),"APK archive invalid")
-            require(all(out.read(n)==inp.read(n) for n in inp.namelist() if n!="classes5.dex"),
-                    "unrelated APK entry changed")
-            require(out.read("classes5.dex")==dex,"patched DEX lost")
+        write_candidate_archive(inp,dst,dex)
         print(f"PASS: {len(expected)} reassembled classes match qualified canonical disassembly and typed field evidence; only intended rendering-output invocation changed.")
         print("PASS: original artwork, fonts, layouts and all unrelated APK entries preserved.")
