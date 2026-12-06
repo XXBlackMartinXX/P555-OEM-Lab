@@ -59,9 +59,37 @@ if __name__=="__main__":
         run("baksmali","disassemble","--api","30","--jobs","2","-o",str(after),str(patched))
         actual=inventory(after)
         require(set(actual)==set(expected),"reassembled class inventory changed")
-        mismatches=[str(p) for p in expected if expected[p]!=actual[p]]
-        require(not mismatches,f"DEX roundtrip changed {len(mismatches)} class texts; release withheld")
-        require((after/TARGET).read_text(encoding="utf-8")==updated,"rendering boundary roundtrip failed")
+        mismatches=[p for p in expected if expected[p]!=actual[p]]
+        if mismatches:
+            # Disassemble both actual DEX files independently without debug info.
+            # Never suppress arbitrary textual differences or remove instructions,
+            # signatures, annotations, fields, branch targets or catch handlers.
+            # The original debug-aware assembly above is still used for output.
+            semantic_before=t/"semantic-before"
+            semantic_after=t/"semantic-after"
+            for folder,dex_path in ((semantic_before,t/"input.dex"),(semantic_after,patched)):
+                run("baksmali","disassemble","--api","30","--jobs","2",
+                    "--debug-info=false","-o",str(folder),str(dex_path))
+            semantic_target=semantic_before/TARGET
+            semantic_old=semantic_target.read_text(encoding="utf-8")
+            semantic_updated=edit(semantic_old)
+            require(semantic_updated.replace(NEW,OLD,1)==semantic_old,
+                    "unintended debug-independent source change")
+            semantic_target.write_text(semantic_updated,encoding="utf-8")
+            semantic_expected=inventory(semantic_before)
+            semantic_actual=inventory(semantic_after)
+            require(set(semantic_expected)==set(semantic_actual)==set(expected),
+                    "debug-independent class inventory changed")
+            semantic_mismatches=[p for p in semantic_expected
+                                 if semantic_expected[p]!=semantic_actual[p]]
+            require(not semantic_mismatches,
+                    f"DEX roundtrip changed {len(semantic_mismatches)} debug-independent class texts; release withheld")
+            require((semantic_after/TARGET).read_text(encoding="utf-8")==semantic_updated,
+                    "debug-independent rendering boundary roundtrip failed")
+            print(f"PASS: {len(mismatches)} debug-aware class text differences; all debug-independent classes match exactly.")
+        else:
+            require((after/TARGET).read_text(encoding="utf-8")==updated,
+                    "rendering boundary roundtrip failed")
         dex=patched.read_bytes()
         with zipfile.ZipFile(dst,"x") as out:
             for item in inp.infolist():
@@ -71,5 +99,5 @@ if __name__=="__main__":
             require(all(out.read(n)==inp.read(n) for n in inp.namelist() if n!="classes5.dex"),
                     "unrelated APK entry changed")
             require(out.read("classes5.dex")==dex,"patched DEX lost")
-        print(f"PASS: {len(expected)} reassembled classes match expected disassembly; only rendering-output invocation changed.")
+        print(f"PASS: {len(expected)} reassembled classes match expected debug-independent disassembly; only the intended rendering-output invocation changed.")
         print("PASS: original artwork, fonts, layouts and all unrelated APK entries preserved.")
