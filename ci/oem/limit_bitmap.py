@@ -38,6 +38,53 @@ def inventory(root):
     return {p.relative_to(root):hashlib.sha256(p.read_bytes()).hexdigest()
             for p in root.rglob("*.smali")}
 
+
+def verified_debug_option(root):
+    """Prove the installed CLI actually disassembles with debug data omitted."""
+    fixture=root/"debug-fixture"
+    fixture.mkdir()
+    class_path=Path("org/p555/DebugProbe.smali")
+    (fixture/"DebugProbe.smali").write_text(
+        ".class public Lorg/p555/DebugProbe;\n"
+        ".super Ljava/lang/Object;\n"
+        ".method public static value()I\n"
+        "    .registers 1\n"
+        "    .line 42\n"
+        "    const/4 v0, 0x1\n"
+        "    return v0\n"
+        ".end method\n",encoding="utf-8")
+    dex=root/"debug-fixture.dex"
+    run("smali","assemble","--api","30","--jobs","2","-o",str(dex),str(fixture))
+    require(dex.is_file() and dex.stat().st_size>0,"synthetic DEX not produced")
+    standard=root/"debug-fixture-standard"
+    run("baksmali","disassemble","--api","30","--jobs","2","-o",str(standard),str(dex))
+    require((standard/class_path).is_file(),"synthetic standard disassembly missing")
+    reference=(standard/class_path).read_text(encoding="utf-8")
+    require(re.search(r"(?m)^\s*\.line 42\s*$",reference) is not None,
+            "synthetic standard disassembly lacks expected debug line")
+    stripped=re.sub(r"(?m)^[ \t]*\.line 42[ \t]*\n","",reference)
+    # Separate argument spelling works with JCommander versions that reject
+    # the documented equals spelling. Prove behavior rather than trust exit 0.
+    for i,option in enumerate((("--debug-info","false"),("--debug-info=false",),("--di","false"))):
+        folder=root/f"debug-fixture-option-{i}"
+        result=subprocess.run(("baksmali","disassemble","--api","30","--jobs","2",
+                               *option,"-o",str(folder),str(dex)),
+                              stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        candidate=folder/class_path
+        if result.returncode!=0 or not candidate.is_file():
+            print(f"Debug CLI probe {i+1}: no valid output (exit {result.returncode})")
+            continue
+        actual=candidate.read_text(encoding="utf-8")
+        # A blank line may accompany the removed debug directive; otherwise
+        # compare the entire synthetic class, retaining every instruction.
+        nonblank=lambda s: [line for line in s.splitlines() if line.strip()]
+        if nonblank(actual)==nonblank(stripped):
+            require(set(inventory(folder))=={class_path},"unexpected synthetic class inventory")
+            print(f"PASS: debug CLI probe {i+1} removes line metadata and preserves all synthetic code.")
+            return option
+        print(f"Debug CLI probe {i+1}: unexpected synthetic class contents")
+    raise RuntimeError("No debug-info CLI form passed the synthetic check; release withheld")
+
 if __name__=="__main__":
     src,dst=map(Path,sys.argv[1:])
     require(not dst.exists(),"refusing overwrite")
@@ -67,9 +114,12 @@ if __name__=="__main__":
             # The original debug-aware assembly above is still used for output.
             semantic_before=t/"semantic-before"
             semantic_after=t/"semantic-after"
+            debug_option=verified_debug_option(t)
             for folder,dex_path in ((semantic_before,t/"input.dex"),(semantic_after,patched)):
                 run("baksmali","disassemble","--api","30","--jobs","2",
-                    "--debug-info=false","-o",str(folder),str(dex_path))
+                    *debug_option,"-o",str(folder),str(dex_path))
+                require(set(inventory(folder))==set(expected),
+                        "debug-independent disassembly missing classes or incomplete")
             semantic_target=semantic_before/TARGET
             semantic_old=semantic_target.read_text(encoding="utf-8")
             semantic_updated=edit(semantic_old)
