@@ -61,11 +61,105 @@ PY
  printf 'FAIL: phase %s timed out\n%s\n' "$name" "$status"
  return 1
 }
+# Screenshot evidence is ephemeral; only dimensions and hashes leave the runner.
+# It proves that a real framebuffer was captured, not human visual acceptance.
+capture(){
+ local name="$1" expected_w="$2" expected_h="$3"
+ e exec-out screencap -p > "$w/$name.png"
+ python3 - "$w/$name.png" "$expected_w" "$expected_h" <<'PY'
+import hashlib,struct,sys
+from pathlib import Path
+data=Path(sys.argv[1]).read_bytes()
+assert data[:8]==b'\x89PNG\r\n\x1a\n' and data[12:16]==b'IHDR'
+dims=struct.unpack('>II',data[16:24])
+assert dims==tuple(map(int,sys.argv[2:])),dims
+assert len(data)>4096
+print("PASS: ephemeral framebuffer",dims,"sha256="+hashlib.sha256(data).hexdigest())
+PY
+}
+check_power(){
+ local wanted="$1"
+ for i in $(seq 1 30);do
+  e shell dumpsys power > "$w/power"
+  if [ "$wanted" = off ];then
+   if grep -Eq 'mWakefulness=(Asleep|Dozing)' "$w/power" &&
+      grep -Eq 'Display Power: state=OFF' "$w/power";then return 0;fi
+  else
+   if grep -Eq 'mWakefulness=Awake' "$w/power" &&
+      grep -Eq 'Display Power: state=ON' "$w/power";then return 0;fi
+  fi
+  sleep 1
+ done
+ echo "FAIL: could not confirm emulator power state $wanted"; return 1
+}
+check_environment(){
+ test "$(e shell getprop ro.build.version.sdk | tr -d '\r')" = 30
+ test "$(e shell getprop ro.kernel.qemu | tr -d '\r')" = 1
+ test "$(e shell getprop sys.boot_completed | tr -d '\r')" = 1
+}
+check_crashes(){
+ e logcat -b crash -d > "$w/crashes"
+ if grep -Eq 'com\.nothing\.launcher|org\.p555\.clocklab' "$w/crashes";then
+  cat "$w/crashes";return 1
+ fi
+}
+# Retain the accepted initial test, then exercise persisted bindings with
+# different host geometry, configuration, display state and a real guest reboot.
 phase config
 phase initial
+capture initial 768 1024
+phase compact
+capture compact 768 1024
+e shell cmd uimode night yes
+sleep 3
+phase night
+capture night 768 1024
+e shell cmd uimode night no
+e shell wm user-rotation lock 1
+sleep 3
+phase landscape
+capture landscape 1024 768
+e shell wm user-rotation lock 0
+sleep 3
+e shell input keyevent 3
+e shell input keyevent 223
+check_power off
+sleep 65
+check_power off
+e shell input keyevent 224
+e shell wm dismiss-keyguard
+check_power on
+phase wake
+capture wake 768 1024
+check_crashes
+echo "PASS: OEM widgets render and tick after resize, night mode, rotation and display sleep/wake" | tee -a "$GITHUB_STEP_SUMMARY"
+# Only the already-verified ephemeral QEMU guest may be rebooted.
+check_environment
+before_uptime="$(e shell cat /proc/uptime | tr -d '\r' | awk '{print $1}')"
+e reboot
+timeout 180 "$adb" -s "$serial" wait-for-device
+booted=0
+for i in $(seq 1 150);do
+ ready="$(timeout 5 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+ if [ "$ready" = 1 ];then
+  after_uptime="$(e shell cat /proc/uptime | tr -d '\r' | awk '{print $1}')"
+  if python3 -c 'import sys; assert float(sys.argv[2])+30<float(sys.argv[1])' "$before_uptime" "$after_uptime";then
+   booted=1;break
+  fi
+ fi
+ sleep 2
+done
+test "$booted" = 1
+check_environment
+e shell input keyevent 224
+e shell wm dismiss-keyguard
+e shell cmd uimode night no
+e shell wm user-rotation lock 0
+sleep 3
+phase reboot
+capture reboot 768 1024
 phase remove
-e logcat -b crash -d > "$w/crashes"
-if grep -Eq 'com\.nothing\.launcher|org\.p555\.clocklab' "$w/crashes";then cat "$w/crashes";exit 1;fi
+check_crashes
 e uninstall org.p555.clocklab
 e uninstall com.nothing.launcher
-echo "PASS: OEM initial configuration, actual widget bitmaps and minute changes, removal. RELEASE HOLD: further runtime, visual and device-specific gates." | tee -a "$GITHUB_STEP_SUMMARY"
+echo "PASS: existing bindings, actual OEM bitmaps and minute changes survive guest reboot; removal passed. RELEASE HOLD: native launcher, visual and physical-device gates." | tee -a "$GITHUB_STEP_SUMMARY"

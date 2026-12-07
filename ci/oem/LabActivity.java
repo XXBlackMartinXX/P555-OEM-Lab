@@ -2,6 +2,8 @@ package org.p555.clocklab;
 import android.app.Activity;
 import android.appwidget.*;
 import android.content.*;
+import android.content.res.Configuration;
+import android.graphics.Rect;
 import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
 import android.os.*;
@@ -25,6 +27,8 @@ public final class LabActivity extends Activity {
     private String phase, token;
     private long started;
     private boolean running;
+    private int widgetWidth=280, widgetHeight=220;
+    private final int[] widgetIds=new int[2];
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         phase=getIntent().getStringExtra("phase");
@@ -45,22 +49,31 @@ public final class LabActivity extends Activity {
                 status("PASS","bindings removed");return;
             }
             boolean config="config".equals(phase);
-            if(!config && !"initial".equals(phase))throw new IllegalArgumentException("unexpected phase");
+            if(!config && !Arrays.asList("initial","compact","night","landscape","wake","reboot").contains(phase))
+                throw new IllegalArgumentException("unexpected phase");
+            if("compact".equals(phase)){widgetWidth=220;widgetHeight=170;}
+            if("landscape".equals(phase)){widgetWidth=360;widgetHeight=180;}
+            Configuration current=getResources().getConfiguration();
+            int expectedOrientation="landscape".equals(phase)?Configuration.ORIENTATION_LANDSCAPE:Configuration.ORIENTATION_PORTRAIT;
+            int expectedNight="night".equals(phase)?Configuration.UI_MODE_NIGHT_YES:Configuration.UI_MODE_NIGHT_NO;
+            if(current.orientation!=expectedOrientation ||
+                    (current.uiMode & Configuration.UI_MODE_NIGHT_MASK)!=expectedNight)
+                throw new IllegalStateException("wrong test environment: orientation="+current.orientation+" uiMode="+current.uiMode);
             int count=0;
             for(AppWidgetProviderInfo info:manager.getInstalledProviders())
                 if(OEM.equals(info.provider.getPackageName()))count++;
             if(count!=2)throw new IllegalStateException("expected two providers, got "+count);
             LinearLayout panel=new LinearLayout(this);
             panel.setOrientation(LinearLayout.VERTICAL);panel.setGravity(Gravity.CENTER);
-            panel.setBackgroundColor(0xffdddddd);setContentView(panel);
+            panel.setBackgroundColor("night".equals(phase)?0xff222222:0xffdddddd);setContentView(panel);
             int digital=-1;
             for(int i=0;i<2;i++) {
                 ComponentName cn=new ComponentName(OEM,PREFIX+NAMES[i]);
                 Bundle options=new Bundle();
-                options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,280);
-                options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH,280);
-                options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,220);
-                options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,220);
+                options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,widgetWidth);
+                options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH,widgetWidth);
+                options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,widgetHeight);
+                options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT,widgetHeight);
                 options.putInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY,AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN);
                 int id=getPreferences(MODE_PRIVATE).getInt(NAMES[i],-1);
                 if(id<0) {
@@ -71,11 +84,18 @@ public final class LabActivity extends Activity {
                 }
                 AppWidgetProviderInfo info=manager.getAppWidgetInfo(id);
                 if(info==null || !cn.equals(info.provider))throw new IllegalStateException("wrong provider");
+                widgetIds[i]=id;
                 if(i==0)digital=id;
                 views[i]=(Tracking)host.createView(this,id,info);
-                panel.addView(views[i],new LinearLayout.LayoutParams(dp(280),dp(220)));
+                panel.addView(views[i],new LinearLayout.LayoutParams(dp(widgetWidth),dp(widgetHeight)));
                 manager.updateAppWidgetOptions(id,options);
             }
+            int[] activeIds=host.getAppWidgetIds();
+            Arrays.sort(activeIds);
+            int[] expectedIds=widgetIds.clone();
+            Arrays.sort(expectedIds);
+            if(!Arrays.equals(activeIds,expectedIds)||widgetIds[0]==widgetIds[1])
+                throw new IllegalStateException("widget bindings changed");
             if(config) {
                 status("CONFIGURE","launching original OEM configuration activity");
                 host.startAppWidgetConfigureActivityForResult(this,digital,0,100,null);
@@ -96,11 +116,24 @@ public final class LabActivity extends Activity {
         try {
             boolean both=true;StringBuilder report=new StringBuilder();
             for(int i=0;i<2;i++){
-                String hash=views[i].bitmapHash();
+                Tracking view=views[i];
+                Rect visible=new Rect();
+                boolean fits=view.isShown() && view.getWidth()==dp(widgetWidth) &&
+                    view.getHeight()==dp(widgetHeight) && view.getGlobalVisibleRect(visible) &&
+                    visible.width()==view.getWidth() && visible.height()==view.getHeight();
+                String hash=fits?view.bitmapHash():null;
                 if(hash==null)both=false;
                 else if(first[i]==null){first[i]=hash;firstAt[i]=SystemClock.elapsedRealtime();}
                 else if(SystemClock.elapsedRealtime()-firstAt[i]>=61000 && !first[i].equals(hash))changed[i]=true;
-                report.append(NAMES[i]).append(" updates=").append(views[i].updates).append(" layout=").append(Integer.toHexString(views[i].layout)).append(" bitmap=").append(hash).append(" changed=").append(changed[i]).append('\n');
+                if(view.updates<2)both=false;
+                report.append(NAMES[i]).append(" id=").append(widgetIds[i])
+                    .append(" updates=").append(view.updates)
+                    .append(" layout=").append(Integer.toHexString(view.layout))
+                    .append(" host=").append(view.getWidth()).append("x").append(view.getHeight())
+                    .append(" fullVisible=").append(fits)
+                    .append(" bitmap=").append(hash)
+                    .append(" geometry=").append(view.geometry)
+                    .append(" changed=").append(changed[i]).append('\n');
             }
             if(both && changed[0] && changed[1]){running=false;status("PASS",report.toString());return;}
             if(SystemClock.elapsedRealtime()-started>165000){running=false;status("FAIL","OEM bitmap/tick timeout\n"+report);return;}
@@ -120,6 +153,7 @@ public final class LabActivity extends Activity {
     @Override protected void onDestroy(){running=false;handler.removeCallbacksAndMessages(null);if(host!=null)host.stopListening();super.onDestroy();}
     private static final class Tracking extends AppWidgetHostView{
         int updates,layout;
+        String geometry="none";
         Tracking(Context c){super(c);}
         @Override public void updateAppWidget(RemoteViews r){
             if(r!=null && OEM.equals(r.getPackage())){updates++;layout=r.getLayoutId();}
@@ -145,6 +179,7 @@ public final class LabActivity extends Activity {
                         d.update(bytes);
                     }
                     if(visible<16||colors.size()<2)continue;
+                    geometry=b.getWidth()+"x"+b.getHeight()+"/"+b.getAllocationByteCount()+"B";
                     StringBuilder s=new StringBuilder();for(byte x:d.digest())s.append(String.format(Locale.ROOT,"%02x",x&255));return s.toString();
                 }finally{copy.recycle();}
             }
