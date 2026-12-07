@@ -86,5 +86,5 @@ if [ "${P555_TEST_OEM:-0}" = 1 ]; then
 fi
 if [ "${P555_TEST_NATIVE_HOME:-0}" = 1 ]; then
   test "${P555_TEST_OEM:-0}" = 0
-  python3 ci/native-home/probe.py
+  /usr/bin/python3 ci/native-home/probe.py
 fi

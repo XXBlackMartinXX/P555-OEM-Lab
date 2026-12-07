@@ -5,6 +5,7 @@ binding privileges to another app. This is a catalog/discovery gate, not a
 widget placement or visual-fidelity qualification.
 """
 import hashlib
+import io
 import os
 import re
 import struct
@@ -99,6 +100,147 @@ def self_test():
     assert provider_set("com.nothing.launcher/com.nothing.widget.collection.clock.DigitalClockWidgetProvider") == {next(p for p in PROVIDERS if "Digital" in p)}
     assert not provider_set("com.example/com.nothing.widget.collection.clock.DigitalClockWidgetProvider")
     print("PASS: native-home selector, bounds, scroll and provider fixtures")
+    placement_fixtures()
+
+
+# Read real provider labels and image IDs from the pinned APK's resource
+# table rather than inventing a widget name or relying on picker row order.
+RESOURCE_LABELS = {
+    "com.nothing.widget.collection.clock.AnalogClockDateWeekWidgetProvider": "7f1101cf",
+    "com.nothing.widget.collection.clock.DigitalClockWidgetProvider": "7f1101d3",
+}
+IMAGE_IDS = {"7f0a00c4", "7f0a0301"}
+
+def resources(raw):
+    import json
+    table = {}
+    current = None
+    for line in raw.splitlines():
+        m = re.match(r"^\s*resource\s+0x([0-9a-fA-F]{8})\s+(?:[^:\s]+:)?([a-zA-Z0-9_]+/[^\s]+)", line)
+        if m:
+            current=m.group(1).lower()
+            require(current not in table,"duplicate resource entry")
+            table[current]={"name":m.group(2),"default":[]}
+            continue
+        if re.match(r"^\s*(?:Package|type)\s",line):
+            current=None
+        if current is not None:
+            m=re.match(r'^\s*\((?:default)?\)\s+(?:\(string\)\s*)?("(?:\\.|[^"\\])*")\s*$',line)
+            if m:
+                table[current]["default"].append(json.loads(m.group(1)))
+    labels_by_provider={}
+    for provider,rid in RESOURCE_LABELS.items():
+        require(rid in table and table[rid]["name"].startswith("string/"),"expected OEM label resource absent")
+        values=table[rid]["default"]
+        require(len(values)==1 and values[0].strip(),"default OEM label unavailable or ambiguous")
+        labels_by_provider[provider]=values[0].strip()
+    require(len(set(labels_by_provider.values()))==2,"OEM labels not unique")
+    require(all(i in table and table[i]["name"].startswith("id/") for i in IMAGE_IDS),"expected OEM image IDs absent")
+    return labels_by_provider,{OEM+":"+table[i]["name"] for i in IMAGE_IDS}
+
+def bindings(raw):
+    # API 30 AppWidgetServiceImpl.dumpWidget: parse its Widgets section,
+    # not the Providers catalog or host summaries.
+    match=re.search(r"(?ms)^Widgets:\s*\n(.*?)^Hosts:\s*$",raw)
+    require(match is not None,"API 30 appwidget binding section unavailable")
+    result={}
+    for item in re.split(r"(?m)^\s*\[\d+\]\s+id=",match.group(1))[1:]:
+        wid=re.match(r"(\d+)\s*\n",item)
+        host=re.search(r"(?m)^\s*host=HostId\{user:0, app:\d+, hostId:\d+, pkg:([^}]+)\}",item)
+        provider=re.search(r"(?m)^\s*provider=ProviderId\{user:0, app:\d+, cmp:ComponentInfo\{([^/}]+)/([^}]+)\}\}",item)
+        if not (wid and host and provider):
+            require(OEM+"/" not in item,"unrecognized OEM binding format")
+            continue
+        if provider.group(1)!=OEM:
+            continue
+        name=provider.group(2)
+        if name.startswith("."):
+            name=OEM+name
+        require(name in PROVIDERS,"unexpected OEM binding")
+        wid=int(wid.group(1))
+        require(wid not in result,"duplicate binding ID")
+        result[wid]=(host.group(1),name,bool(re.search(r"(?m)^\s*views=(?!null\s*$).+",item)))
+    return result
+
+def picker_preview(root, label):
+    # Resolve a visible widget preview from its actual widget label and
+    # shared cell. Reject accidental matches elsewhere in the picker.
+    parents={child:parent for parent in root.iter() for child in parent}
+    name_nodes=[n for n in own_nodes(root) if n.get("resource-id","").endswith(":id/widget_name")
+                and label in labels(n)]
+    previews=set()
+    for node in name_nodes:
+        cell=node
+        for _ in range(5):
+            cell=parents.get(cell)
+            if cell is None:
+                break
+            matches=[n for n in cell.iter("node") if bounds(n) and n.get("package")==HOME and
+                     n.get("resource-id","").endswith(":id/widget_preview")]
+            if len(matches)==1:
+                previews.add(bounds(matches[0]))
+                break
+            if len(matches)>1:
+                break
+    # Some Launcher3 variants expose the preview as a labeled node directly.
+    for n in own_nodes(root):
+        if n.get("resource-id","").endswith(":id/widget_preview") and any(
+                x in (label,label+" widget") for x in labels(n)):
+            previews.add(bounds(n))
+    require(len(previews)<=1,"ambiguous native widget preview for "+label)
+    return next(iter(previews),None)
+
+def image_region(root,image_ids):
+    regions=set()
+    for n in root.iter("node"):
+        if n.get("resource-id") not in image_ids or not bounds(n):
+            continue
+        if n.get("package") not in (HOME,OEM):
+            continue
+        a,b,c,d=bounds(n)
+        if c-a>=32 and d-b>=32:
+            regions.add((a,b,c,d))
+    if not regions:
+        return None
+    ranked=sorted(regions,key=lambda r:(r[2]-r[0])*(r[3]-r[1]),reverse=True)
+    if len(ranked)>1:
+        # A widget can contain more than one image; choose the largest only
+        # when its area uniquely identifies the rendering surface.
+        area=lambda r:(r[2]-r[0])*(r[3]-r[1])
+        require(area(ranked[0])>area(ranked[1]),"ambiguous native widget image region")
+    return ranked[0]
+
+def placement_fixtures():
+    raw='''  resource 0x7f1101cf string/clock_a
+    () "Analog clock"
+  resource 0x7f1101d3 string/clock_d
+    () "Digital clock"
+  resource 0x7f0a00c4 id/clock_image
+    () (id)
+  resource 0x7f0a0301 id/clock_render
+    () (id)
+'''
+    names,ids=resources(raw)
+    assert len(names)==2 and ids=={OEM+":id/clock_image",OEM+":id/clock_render"}
+    fixture='''Widgets:
+  [0] id=7
+    host=HostId{user:0, app:10045, hostId:1024, pkg:com.android.launcher3}
+    provider=ProviderId{user:0, app:10060, cmp:ComponentInfo{com.nothing.launcher/com.nothing.widget.collection.clock.DigitalClockWidgetProvider}}
+    host.callbacks=android.app.IAppWidgetHost$Stub$Proxy@abcd
+    views=android.widget.RemoteViews@abcd
+Hosts:
+'''
+    assert bindings(fixture)=={7:(HOME,next(x for x in PROVIDERS if "Digital" in x),True)}
+    assert not bindings(fixture.replace(OEM+"/", "example.invalid/"))
+    assert list(bindings(fixture.replace("android.widget.RemoteViews@abcd","null")).values())[0][2] is False
+    root=ET.fromstring('''<hierarchy><node package="com.android.launcher3">
+      <node package="com.android.launcher3" resource-id="com.android.launcher3:id/widget_preview" bounds="[30,200][220,350]" content-desc="Digital clock widget"/>
+      <node package="com.android.launcher3" resource-id="com.android.launcher3:id/widget_name" bounds="[30,350][220,390]" text="Digital clock"/>
+    </node><node package="com.android.launcher3" resource-id="com.nothing.launcher:id/clock_image" bounds="[10,40][110,140]"/></hierarchy>''')
+    assert picker_preview(root,"Digital clock")== (30,200,220,350)
+    assert image_region(root,ids)==(10,40,110,140)
+    assert picker_preview(root,"Analog clock") is None
+    print("PASS: native placement resource, binding and preview fixtures")
 
 def run():
     require(os.environ.get("GITHUB_ACTIONS") == "true" and
@@ -121,6 +263,14 @@ def run():
         require(len(matches)==1,"expected native Launcher3 default home")
         return matches[0]
     original_home = resolve()
+    placement=os.environ.get("P555_NATIVE_PLACEMENT")=="1"
+    if placement:
+        from PIL import Image
+        aapt2=Path(os.environ["ANDROID_HOME"])/"build-tools"/"35.0.0"/"aapt2"
+        provider_labels,image_ids=resources(subprocess.check_output([str(aapt2),"dump","resources",str(work/"oem.apk")],text=True,timeout=60))
+        print("PASS: provider labels and rendering image IDs resolved from qualified OEM APK")
+        help_result=subprocess.run([adb,"-s","emulator-5554","shell","input"],capture_output=True,text=True,timeout=30)
+        require("draganddrop" in help_result.stdout+help_result.stderr,"API 30 draganddrop unavailable")
     subprocess.run(["sha256sum","-c","prepared.sha256"],cwd=work,check=True)
     require("Success" in e("install",str(work/"oem.apk")), "OEM test APK install failed")
     require(resolve() == original_home,"default home changed after OEM installation")
@@ -147,38 +297,164 @@ def run():
         x,y=center(bounds(node))
         shell("input","tap",str(x),str(y))
         time.sleep(1)
-    home()
-    opened=False
-    for x,y in available_points(hierarchy())[:4]:
-        shell("input","swipe",str(x),str(y),str(x),str(y),"1000")
-        time.sleep(1)
-        if focus():
-            choices=target(hierarchy(),"Widgets")
-            if len(choices)==1:
-                tap(choices[0])
-                opened=True
-                break
-        shell("input","keyevent","4")
+    def open_picker():
         home()
-    require(opened,"could not open native Widgets picker from verified empty workspace")
-    print("PASS: native widget picker opened")
-    found=False
-    prior=set()
-    for _ in range(12):
-        root=hierarchy()
-        choices=target(root,LABEL)
-        if len(choices)==1:
-            found=True
-            break
-        require(len(choices)==0,"ambiguous OEM widget catalog entry")
-        snapshot=hashlib.sha256(ET.tostring(root)).hexdigest()
-        require(snapshot not in prior,"widget picker scroll made no progress")
-        prior.add(snapshot)
+        opened=False
+        for x,y in available_points(hierarchy())[:4]:
+            shell("input","swipe",str(x),str(y),str(x),str(y),"1000")
+            time.sleep(1)
+            if focus():
+                choices=target(hierarchy(),"Widgets")
+                if len(choices)==1:
+                    tap(choices[0])
+                    opened=True
+                    break
+            shell("input","keyevent","4")
+            home()
+        require(opened,"could not open native Widgets picker from verified empty workspace")
+        print("PASS: native widget picker opened")
+        found=False
+        prior=set()
+        for _ in range(12):
+            root=hierarchy()
+            choices=target(root,LABEL)
+            if len(choices)==1:
+                found=True
+                break
+            require(len(choices)==0,"ambiguous OEM widget catalog entry")
+            snapshot=hashlib.sha256(ET.tostring(root)).hexdigest()
+            require(snapshot not in prior,"widget picker scroll made no progress")
+            prior.add(snapshot)
+            a,b,c,d=scroll_rect(root)
+            x=(a+c)//2
+            shell("input","swipe",str(x),str(d-32),str(x),str(b+32),"450")
+            time.sleep(1)
+        require(found,"OEM clocks absent from native Launcher3 widget catalog")
+        return root,choices[0]
+    def screenshot():
+        data=e("exec-out","screencap","-p",binary=True)
+        require(len(data)>4096 and data[:8]==b"\x89PNG\r\n\x1a\n" and
+                data[12:16]==b"IHDR" and struct.unpack(">II",data[16:24])==(768,1024),
+                "native framebuffer invalid")
+        return data
+    def scroll(root):
         a,b,c,d=scroll_rect(root)
         x=(a+c)//2
         shell("input","swipe",str(x),str(d-32),str(x),str(b+32),"450")
         time.sleep(1)
-    require(found,"OEM clocks absent from native Launcher3 widget catalog")
+    def install_oem():
+        require("Success" in e("install",str(work/"oem.apk")), "OEM test APK install failed")
+        require(resolve()==original_home,"default home changed after OEM installation")
+        require(provider_set(shell("dumpsys","appwidget"))==PROVIDERS,"provider registration failed")
+    def uninstall_oem():
+        home()
+        require("Success" in e("uninstall",OEM),"temporary OEM package removal failed")
+        require(resolve()==original_home,"default home changed during cleanup")
+        require(not provider_set(shell("dumpsys","appwidget")),"OEM providers remain after uninstall")
+        require(not bindings(shell("dumpsys","appwidget")),"OEM bindings remain after uninstall")
+    def configure_if_required():
+        raw=shell("dumpsys","window")
+        active=[line for line in raw.splitlines() if "mCurrentFocus" in line]
+        if not any(OEM+"/" in x and "DigitalClockConfigureActivity" in x for x in active):
+            return False
+        shell("uiautomator","dump","/data/local/tmp/p555-native-home.xml")
+        root=ET.fromstring(e("shell","cat","/data/local/tmp/p555-native-home.xml"))
+        title=[n for n in root.iter("node") if n.get("package")==OEM and
+               n.get("text","").upper()=="CHOOSE A CLOCK STYLE"]
+        style=[n for n in root.iter("node") if n.get("package")==OEM and
+               n.get("resource-id")==OEM+":id/style1" and n.get("clickable")=="true" and
+               n.get("enabled")=="true" and bounds(n)]
+        require(len(title)==len(style)==1,"unexpected native widget configuration")
+        tap(style[0])
+        print("PASS: genuine digital clock configuration completed from Launcher3")
+        return True
+    def render_sample(expected_id,provider):
+        # Bindings prove ownership; the resource-specific image bounds and
+        # framebuffer crop prove that the native home actually displays it.
+        if not focus():
+            return None
+        current=bindings(shell("dumpsys","appwidget"))
+        if current!={expected_id:(HOME,provider,True)}:
+            return None
+        region=image_region(hierarchy(),image_ids)
+        if region is None:
+            return None
+        data=screenshot()
+        with Image.open(io.BytesIO(data)) as frame:
+            pixels=frame.convert("RGB").crop(region)
+            if len(pixels.getcolors(maxcolors=65536) or [])==1:
+                return None
+            return region,hashlib.sha256(pixels.tobytes()).hexdigest()
+    if placement:
+        # Each provider is placed on the untouched native home in its own
+        # install/remove cycle. Dedicated-host simultaneous operation is
+        # already qualified; this isolates native workspace placement.
+        for index,provider in enumerate(sorted(PROVIDERS)):
+            if index:
+                install_oem()
+            require(not bindings(shell("dumpsys","appwidget")),"unexpected preexisting OEM binding")
+            home()
+            points=available_points(hierarchy())
+            require(points,"no verified unoccupied native workspace point")
+            drop_x,drop_y=points[0]
+            root,group=open_picker()
+            name=provider_labels[provider]
+            preview=picker_preview(root,name)
+            if preview is None:
+                tap(group)
+            seen=set()
+            for _ in range(12):
+                root=hierarchy()
+                preview=picker_preview(root,name)
+                if preview:
+                    break
+                fingerprint=hashlib.sha256(ET.tostring(root)).hexdigest()
+                require(fingerprint not in seen,"widget preview search stalled")
+                seen.add(fingerprint)
+                scroll(root)
+            require(preview is not None,"native widget preview missing: "+name)
+            x,y=center(preview)
+            shell("input","draganddrop",str(x),str(y),str(drop_x),str(drop_y),"1600")
+            configured=False
+            selected=None
+            for _ in range(35):
+                if not configured and configure_if_required():
+                    configured=True
+                current=bindings(shell("dumpsys","appwidget"))
+                require(all(v[:2]==(HOME,provider) for v in current.values()),"unexpected host or provider after native placement")
+                require(len(current)<=1,"duplicate OEM native widget bindings")
+                if len(current)==1 and focus() and next(iter(current.values()))[2]:
+                    selected=next(iter(current))
+                    break
+                time.sleep(1)
+            require(selected is not None,"native placement did not establish a rendered binding")
+            if "Digital" in provider:
+                require(configured,"digital widget configuration was not observed")
+            first=None
+            first_at=None
+            for _ in range(100):
+                sample=render_sample(selected,provider)
+                if sample is not None:
+                    if first is None:
+                        first=sample
+                        first_at=time.monotonic()
+                    else:
+                        require(sample[0]==first[0],"native widget image bounds changed unexpectedly")
+                        if time.monotonic()-first_at>=61 and sample[1]!=first[1]:
+                            print("PASS: native Launcher3 placed "+provider+" id="+str(selected)+
+                                  " image="+str(sample[0])+" live crop SHA-256="+sample[1])
+                            break
+                time.sleep(2)
+            else:
+                raise RuntimeError("native widget visible-image/minute-update evidence incomplete: "+provider)
+            require(resolve()==original_home,"native launcher replaced")
+            uninstall_oem()
+        crashes=shell("logcat","-b","crash","-d")
+        require(not re.search(r"com\.nothing\.launcher|com\.android\.launcher3",crashes),"native launcher or OEM crash detected")
+        print("PASS: both genuine clock providers individually placed, rendered, updated and removed on unchanged native Launcher3")
+        print("RELEASE HOLD: simultaneous native placement, physical tablet and visual acceptance not established")
+        return
+    root,group=open_picker()
     data=e("exec-out","screencap","-p",binary=True)
     require(len(data)>4096 and data[:8]==b"\x89PNG\r\n\x1a\n" and
             data[12:16]==b"IHDR" and struct.unpack(">II",data[16:24])==(768,1024),
