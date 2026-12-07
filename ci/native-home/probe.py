@@ -6,6 +6,7 @@ widget placement or visual-fidelity qualification.
 """
 import hashlib
 import io
+from collections import Counter
 import os
 import re
 import struct
@@ -210,6 +211,55 @@ def image_region(root,image_ids):
         require(area(ranked[0])>area(ranked[1]),"ambiguous native widget image region")
     return ranked[0]
 
+
+def native_image_candidates(root, image_ids):
+    """Keep exact resource IDs, allowing a Launcher3 host's own package prefix.
+
+    RemoteViews inflation uses the provider's resources, but Android's
+    accessibility layer can report the host package as the view package.
+    An alias is accepted only for an actual ImageView under a single native
+    AppWidgetHostView; arbitrary same-named launcher icons are not accepted.
+    """
+    parents={child:parent for parent in root.iter() for child in parent}
+    accepted={}
+    suffixes={s.partition(":")[2] for s in image_ids}
+    for n in root.iter("node"):
+        rect=bounds(n)
+        if not rect or n.get("package") not in (HOME,OEM):
+            continue
+        a,b,c,d=rect
+        if c-a<32 or d-b<32:
+            continue
+        rid=n.get("resource-id","")
+        if rid in image_ids:
+            accepted[rect]="exact-provider-image-id"
+            continue
+        if rid not in {HOME+":"+s for s in suffixes} or not n.get("class","").endswith("ImageView"):
+            continue
+        parent=parents.get(n)
+        while parent is not None:
+            if parent.get("package")==HOME and parent.get("class","").endswith("AppWidgetHostView"):
+                host_rect=bounds(parent)
+                if host_rect and host_rect[0]<=a<c<=host_rect[2] and host_rect[1]<=b<d<=host_rect[3]:
+                    accepted[rect]="host-scoped-image-id-alias"
+                break
+            parent=parents.get(parent)
+    return accepted
+
+def diagnostic_fixtures():
+    ids={OEM+":id/clock_image"}
+    root=ET.fromstring('''<hierarchy>
+      <node package="com.android.launcher3" class="android.widget.ImageView" resource-id="com.android.launcher3:id/clock_image" bounds="[0,0][50,50]"/>
+      <node package="com.android.launcher3" class="com.android.launcher3.widget.LauncherAppWidgetHostView" bounds="[50,100][350,300]">
+        <node package="com.android.launcher3" class="android.widget.ImageView" resource-id="com.android.launcher3:id/clock_image" bounds="[70,120][320,280]"/>
+        <node package="com.nothing.launcher" class="android.widget.ImageView" resource-id="com.nothing.launcher:id/clock_image" bounds="[70,120][320,280]"/>
+      </node>
+    </hierarchy>''')
+    found=native_image_candidates(root,ids)
+    assert set(found)=={(70,120,320,280)}
+    assert not native_image_candidates(ET.fromstring('<hierarchy><node package="com.android.launcher3" class="android.widget.ImageView" resource-id="com.android.launcher3:id/clock_image" bounds="[0,0][50,50]"/></hierarchy>'),ids)
+    print("PASS: native host scoped resource-alias positive and negative fixtures")
+
 def placement_fixtures():
     raw='''  resource 0x7f1101cf string/clock_a
     () "Analog clock"
@@ -241,6 +291,7 @@ Hosts:
     assert image_region(root,ids)==(10,40,110,140)
     assert picker_preview(root,"Analog clock") is None
     print("PASS: native placement resource, binding and preview fixtures")
+    diagnostic_fixtures()
 
 def run():
     require(os.environ.get("GITHUB_ACTIONS") == "true" and
@@ -263,6 +314,13 @@ def run():
         require(len(matches)==1,"expected native Launcher3 default home")
         return matches[0]
     original_home = resolve()
+    # Only this disposable emulator: prevent display timeout from invalidating
+    # a multi-minute native-home observation. No physical-device writes.
+    shell("settings","put","global","stay_on_while_plugged_in","7")
+    shell("settings","put","system","screen_off_timeout","1800000")
+    shell("input","keyevent","224")
+    require(shell("settings","get","system","screen_off_timeout")=="1800000","emulator timeout not applied")
+    shell("logcat","-c")
     placement=os.environ.get("P555_NATIVE_PLACEMENT")=="1"
     if placement:
         from PIL import Image
@@ -368,28 +426,76 @@ def run():
         tap(style[0])
         print("PASS: genuine digital clock configuration completed from Launcher3")
         return True
-    def render_sample(expected_id,provider):
-        # Bindings prove ownership; the resource-specific image bounds and
-        # framebuffer crop prove that the native home actually displays it.
+    def render_sample(expected_id,provider,counts,observations):
+        # Return reason-specific observations rather than silently timing out.
         if not focus():
+            counts["not_foreground"]+=1
             return None
         current=bindings(shell("dumpsys","appwidget"))
         if current!={expected_id:(HOME,provider,True)}:
+            counts["binding_or_views_missing"]+=1
             return None
-        region=image_region(hierarchy(),image_ids)
-        if region is None:
+        root=hierarchy()
+        if not focus():
+            counts["lost_focus_during_dump"]+=1
             return None
+        candidates=native_image_candidates(root,image_ids)
+        if not candidates:
+            counts["no_verified_image_node"]+=1
+            # Keep bounded, non-content diagnostics; no screenshots or OEM
+            # binaries are published. Resource ID names are not logged.
+            observations["node_types"]=Counter(n.get("class","").split(".")[-1]
+                                             for n in root.iter("node"))
+            observations["host_views"]=[bounds(n) for n in root.iter("node")
+                                        if n.get("class","").endswith("AppWidgetHostView")]
+            observations["image_views"]=[(bounds(n),n.get("package","") in (HOME,OEM),
+                                        n.get("resource-id","") in image_ids)
+                                       for n in root.iter("node")
+                                       if n.get("class","").endswith("ImageView")][:16]
+            return None
+        region=max(candidates,key=lambda r:(r[2]-r[0])*(r[3]-r[1]))
+        area=lambda r:(r[2]-r[0])*(r[3]-r[1])
+        require(sum(area(r)==area(region) for r in candidates)==1,"ambiguous native image surfaces")
         data=screenshot()
+        if not focus():
+            counts["lost_focus_during_capture"]+=1
+            return None
         with Image.open(io.BytesIO(data)) as frame:
             pixels=frame.convert("RGB").crop(region)
-            if len(pixels.getcolors(maxcolors=65536) or [])==1:
+            palette=pixels.getcolors(maxcolors=65536)
+            if palette is not None and len(palette)<2:
+                counts["uniform_image"]+=1
                 return None
+            counts["valid_image_sample"]+=1
+            observations["image_evidence"]=candidates[region]
+            observations["region"]=region
+            # Use only actual clock-region pixels. System status-bar changes
+            # and other home-screen elements cannot satisfy this test.
             return region,hashlib.sha256(pixels.tobytes()).hexdigest()
+    def report_diagnostics(provider,counts,observations):
+        print("Native sample result:",provider,dict(counts),observations,flush=True)
+        power=shell("dumpsys","power")
+        for line in power.splitlines():
+            if "mWakefulness=" in line or "Display Power: state=" in line:
+                print(line.strip(),flush=True)
+        # Inspect the real Android activity hierarchy to detect an accessibility
+        # omission. Do not automatically treat these debug-only bounds as
+        # screenshot coordinates or accept an unverified region.
+        top=shell("dumpsys","activity","top")
+        for line in top.splitlines():
+            if "AppWidgetHostView{" in line or any("#"+rid in line.lower() for rid in IMAGE_IDS):
+                match=re.search(r"([A-Za-z0-9_.$]+)\{[^}]*?(-?\d+,-?\d+--?\d+,-?\d+)",line)
+                if match:
+                    print("Native debug view:",match.group(1).split(".")[-1],match.group(2),flush=True)
+        log=shell("logcat","-d","-t","350","-s","AndroidRuntime","AppWidgetServiceImpl","LauncherAppWidgetHostView")
+        if log:
+            print(log[:12000],flush=True)
     if placement:
         # Each provider is placed on the untouched native home in its own
         # install/remove cycle. Dedicated-host simultaneous operation is
         # already qualified; this isolates native workspace placement.
-        for index,provider in enumerate(sorted(PROVIDERS)):
+        order=sorted(PROVIDERS,key=lambda p:("Digital" not in p,p))
+        for index,provider in enumerate(order):
             if index:
                 install_oem()
             require(not bindings(shell("dumpsys","appwidget")),"unexpected preexisting OEM binding")
@@ -432,9 +538,18 @@ def run():
                 require(configured,"digital widget configuration was not observed")
             first=None
             first_at=None
-            for _ in range(100):
-                sample=render_sample(selected,provider)
+            counts=Counter()
+            observations={}
+            distinct=set()
+            # The prior analog run passed. Preserve the same actual binding and
+            # time-change gate. Use a wall-clock deadline rather than an
+            # iteration count that is distorted by adb/uiautomator delays.
+            deadline=time.monotonic()+210
+            passed=False
+            while time.monotonic()<deadline:
+                sample=render_sample(selected,provider,counts,observations)
                 if sample is not None:
+                    distinct.add(sample[1])
                     if first is None:
                         first=sample
                         first_at=time.monotonic()
@@ -442,11 +557,13 @@ def run():
                         require(sample[0]==first[0],"native widget image bounds changed unexpectedly")
                         if time.monotonic()-first_at>=61 and sample[1]!=first[1]:
                             print("PASS: native Launcher3 placed "+provider+" id="+str(selected)+
-                                  " image="+str(sample[0])+" live crop SHA-256="+sample[1])
+                                  " image="+str(sample[0])+" live crop SHA-256="+sample[1],flush=True)
+                            passed=True
                             break
                 time.sleep(2)
-            else:
-                raise RuntimeError("native widget visible-image/minute-update evidence incomplete: "+provider)
+            observations["distinct_valid_crops"]=len(distinct)
+            report_diagnostics(provider,counts,observations)
+            require(passed,"native widget visible-image/minute-update evidence incomplete: "+provider)
             require(resolve()==original_home,"native launcher replaced")
             uninstall_oem()
         crashes=shell("logcat","-b","crash","-d")
