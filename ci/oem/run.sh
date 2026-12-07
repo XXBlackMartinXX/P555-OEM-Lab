@@ -97,6 +97,43 @@ check_environment(){
  test "$(e shell getprop ro.kernel.qemu | tr -d '\r')" = 1
  test "$(e shell getprop sys.boot_completed | tr -d '\r')" = 1
 }
+# API 30 does not expose the newer wm user-rotation command.
+# Use the framework's own system settings in this disposable emulator.
+set_rotation(){
+ local wanted="$1" width height
+ case "$wanted" in
+  0) width=768; height=1024 ;;
+  1) width=1024; height=768 ;;
+  *) echo "FAIL: unsupported test rotation";return 1 ;;
+ esac
+ check_environment
+ e shell settings put system accelerometer_rotation 0
+ e shell settings put system user_rotation "$wanted"
+ test "$(e shell settings get system accelerometer_rotation | tr -d '\r')" = 0
+ test "$(e shell settings get system user_rotation | tr -d '\r')" = "$wanted"
+ # Settings persistence alone does not establish a real rotation. Wait for
+ # the physical framebuffer dimensions; the activity also validates its own
+ # Configuration and widget geometry before accepting the next phase.
+ for i in $(seq 1 30);do
+  e exec-out screencap -p > "$w/rotation-probe.png"
+  if python3 - "$w/rotation-probe.png" "$width" "$height" <<'PY'
+import struct,sys
+from pathlib import Path
+data=Path(sys.argv[1]).read_bytes()
+ok=(len(data)>4096 and data[:8]==b'\x89PNG\r\n\x1a\n' and
+    data[12:16]==b'IHDR' and struct.unpack('>II',data[16:24])==tuple(map(int,sys.argv[2:])))
+sys.exit(0 if ok else 1)
+PY
+  then
+   echo "PASS: verified emulator rotation $wanted ($width x $height)"
+   return 0
+  fi
+  sleep 1
+ done
+ echo "FAIL: rotation settings applied but framebuffer did not reach $width x $height"
+ e shell dumpsys window displays | grep -E 'mRotation=|mCurrentAppOrientation=|mDisplayRotation=' || true
+ return 1
+}
 check_crashes(){
  e logcat -b crash -d > "$w/crashes"
  if grep -Eq 'com\.nothing\.launcher|org\.p555\.clocklab' "$w/crashes";then
@@ -115,12 +152,10 @@ sleep 3
 phase night
 capture night 768 1024
 e shell cmd uimode night no
-e shell wm user-rotation lock 1
-sleep 3
+set_rotation 1
 phase landscape
 capture landscape 1024 768
-e shell wm user-rotation lock 0
-sleep 3
+set_rotation 0
 e shell input keyevent 3
 e shell input keyevent 223
 check_power off
@@ -154,8 +189,7 @@ check_environment
 e shell input keyevent 224
 e shell wm dismiss-keyguard
 e shell cmd uimode night no
-e shell wm user-rotation lock 0
-sleep 3
+set_rotation 0
 phase reboot
 capture reboot 768 1024
 phase remove
