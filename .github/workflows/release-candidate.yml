@@ -53,18 +53,22 @@ jobs:
         run: rm -rf -- "$RUNNER_TEMP/p555-oem-qualified"
   genuine-resource-audit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Verify inventory implementation
         run: |
-          python3 -m py_compile release/resource_audit.py
+          python3 -m py_compile release/resource_audit.py release/resource_match.py
           python3 release/resource_audit.py --self-test
       - name: Set up resource inspection tools
         run: |
-          (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0")
+          (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-30" "build-tools;35.0.0")
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-pil
+          /usr/bin/python3 release/resource_match.py --self-test
+          bash -n ci/android11-runtime.sh
       - name: Inspect all three original hash-pinned OEM APKs
         run: |
           set -euo pipefail
@@ -72,6 +76,10 @@ jobs:
           mkdir "$RUNNER_TEMP/p555-resource-audit"
           python3 ci/oem/fetch_donor.py "$RUNNER_TEMP/p555-resource-audit/SearchLauncherQuickStep.apk"
           python3 release/resource_audit.py --fetch --aapt2 "$ANDROID_HOME/build-tools/35.0.0/aapt2" --donors "$RUNNER_TEMP/p555-resource-audit" --report "$RUNNER_TEMP/p555-resource-audit/report.json"
+      - name: Compare native API 30 recipient artwork and explicit overlay policy
+        env:
+          P555_TEST_RESOURCE_MATCH: '1'
+        run: bash ci/android11-runtime.sh
       - name: Delete ephemeral OEM resources
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/p555-resource-audit"

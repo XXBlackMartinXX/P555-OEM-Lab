@@ -88,3 +88,8 @@ if [ "${P555_TEST_NATIVE_HOME:-0}" = 1 ]; then
   test "${P555_TEST_OEM:-0}" = 0
   /usr/bin/python3 -u ci/native-home/probe.py
 fi
+if [ "${P555_TEST_RESOURCE_MATCH:-0}" = 1 ]; then
+  test "${P555_TEST_OEM:-0}" = 0
+  test "${P555_TEST_NATIVE_HOME:-0}" = 0
+  /usr/bin/python3 -u release/resource_match.py --emulator --aapt2 "$sdk/build-tools/35.0.0/aapt2" --donors "$RUNNER_TEMP/p555-resource-audit" --report "$RUNNER_TEMP/p555-resource-audit/target-comparison.json"
+fi

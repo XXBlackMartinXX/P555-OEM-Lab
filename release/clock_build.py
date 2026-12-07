@@ -113,18 +113,34 @@ def apply_version(src,dst,version):
     a,b=entries(src),entries(dst)
     need(a.keys()==b.keys() and all(a[n]==b[n] for n in a if n!="AndroidManifest.xml"),
          "version-only edit changed payload")
+def verify_badging(badging,version):
+    # AAPT2 changed the minimum SDK label in the newer manifest dumper.
+    # Require one, and only one, exact minimum and target SDK declaration.
+    packages=re.findall(r"(?m)^package: name='([^']+)' versionCode='([^']+)'",badging)
+    minimum=re.findall(r"(?m)^(?:sdkVersion|minSdkVersion):'([^']+)'\s*$",badging)
+    target=re.findall(r"(?m)^targetSdkVersion:'([^']+)'\s*$",badging)
+    print("APK metadata:",packages,"minimum="+str(minimum),"target="+str(target),flush=True)
+    need(packages==[(PACKAGE,str(version))],"package/version mismatch")
+    need(minimum==["30"] and target==["29"],"qualified SDK metadata changed")
+    need(not re.search(r"(?m)^uses-permission",badging),"unexpected requested permission")
+    need(not re.search(r"(?m)^application-debuggable",badging),"candidate is debuggable")
+def verify_manifest(apk,version):
+    # Independently compare the signed APK's actual binary manifest to the
+    # frozen metadata generator, with ONLY the requested versionCode changed.
+    verify_sources()
+    sys.path.insert(0,str(OEM))
+    import build_candidate as base
+    expected=versioned_manifest(base.metadata()["AndroidManifest.xml"],version)
+    with zipfile.ZipFile(apk) as z:
+        need(z.read("AndroidManifest.xml")==expected,"signed binary manifest differs from qualified metadata")
 def verify_signed(apk,bt,version,expected_entries):
     run(bt/"zipalign","-c","4",apk)
     cert=run(bt/"apksigner","verify","--verbose","--print-certs","--min-sdk-version","30",apk,capture=True)
     match=re.findall(r"(?im)^Signer #\d+ certificate SHA-256 digest:\s*([a-f0-9]{64})\s*$",cert)
     need(len(match)==1,"expected exactly one signing certificate")
     badging=run(bt/"aapt2","dump","badging",apk,capture=True)
-    need(re.search(r"(?m)^package: name='com\.nothing\.launcher' versionCode='"+str(version)+"'",badging),
-         "package/version mismatch")
-    need(re.search(r"(?m)^sdkVersion:'30'$",badging) and re.search(r"(?m)^targetSdkVersion:'29'$",badging),
-         "qualified SDK metadata changed")
-    need(not re.search(r"(?m)^uses-permission",badging),"unexpected requested permission")
-    need(not re.search(r"(?m)^application-debuggable",badging),"candidate is debuggable")
+    verify_badging(badging,version)
+    verify_manifest(apk,version)
     need(entries(apk)==expected_entries,"signing changed APK payload")
     return match[0].lower()
 def prior_receipt(path,version):
@@ -139,6 +155,20 @@ def prior_receipt(path,version):
     return obj
 def self_test():
     verify_sources()
+    prefix="package: name='com.nothing.launcher' versionCode='100000'\n"
+    target="targetSdkVersion:'29'\n"
+    for label in ("sdkVersion","minSdkVersion"):
+        verify_badging(prefix+label+":'30'\n"+target,BASE)
+    for invalid in (prefix+"minSdkVersion:'31'\n"+target,
+                    prefix+"minSdkVersion:'30'\n"+target.replace("29","30"),
+                    prefix+"sdkVersion:'30'\nminSdkVersion:'30'\n"+target,
+                    prefix+target,
+                    prefix+"minSdkVersion:'30'\n"+target+"uses-permission: name='android.permission.INTERNET'\n",
+                    prefix+"minSdkVersion:'30'\n"+target+"application-debuggable\n"):
+        try:verify_badging(invalid,BASE)
+        except RuntimeError:pass
+        else:raise AssertionError("unsafe SDK/permission metadata accepted")
+    print("PASS: old/new AAPT2 SDK format and six negative metadata cases")
     if shutil.which("dpkg-query"):
         result=run("dpkg-query","-W",package_version_format(),"dpkg",capture=True).strip()
         need(re.fullmatch(r"[0-9][0-9A-Za-z.+:~\-]*",result),"dpkg formatter returned invalid version")
@@ -161,6 +191,11 @@ def self_test():
             z.writestr("classes.dex",b"fixture")
             z.writestr("resources.arsc",b"fixture resources")
         apply_version(t/"before.zip",t/"after.zip",BASE+1)
+        verify_manifest(t/"before.zip",BASE)
+        verify_manifest(t/"after.zip",BASE+1)
+        try:verify_manifest(t/"after.zip",BASE)
+        except RuntimeError:pass
+        else:raise AssertionError("wrong actual manifest version accepted")
         a,b=entries(t/"before.zip"),entries(t/"after.zip")
         need(a["classes.dex"]==b["classes.dex"] and a["resources.arsc"]==b["resources.arsc"],
              "synthetic payload changed")

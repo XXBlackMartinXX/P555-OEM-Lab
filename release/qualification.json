@@ -35,9 +35,14 @@
           146665671201,
           146665671763
         ]
+      },
+      {
+        "run": 47871785798,
+        "scope": "native coexistence and reinstall recovery regression",
+        "state": "passed"
       }
     ],
-    "signed_update": "pending",
+    "signed_update": "assembler gate passed; AAPT2 minimum SDK label mismatch corrected; signed upgrade runtime pending",
     "physical_acceptance": "pending"
   },
   "interface": {
@@ -45,9 +50,28 @@
     "sounds": "historically imported",
     "fonts": "partial; reverify existing local files",
     "icons": "recipient-specific compatibility and activation pending",
-    "settings": "resource audit pending",
-    "quick_settings": "resource audit pending",
-    "date_weather": "unqualified; not included in accepted clock build"
+    "settings": "donor inventory verified; target artwork and policy comparison implemented; runtime not qualified",
+    "quick_settings": "donor inventory verified; target artwork and policy comparison implemented; runtime not qualified",
+    "date_weather": "unqualified; not included in accepted clock build",
+    "donor_inventory": {
+      "run": 47912115684,
+      "job": 146952123502,
+      "state": "passed",
+      "counts": {
+        "launcher": {
+          "resources": 6436,
+          "raster_font": 150
+        },
+        "settings": {
+          "resources": 15501,
+          "raster_font": 592
+        },
+        "systemui": {
+          "resources": 12566,
+          "raster_font": 582
+        }
+      }
+    }
   },
   "pen": {
     "basic_input": "previously verified on physical device; preserve",
