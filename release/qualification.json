@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "product": "P555 Native OEM Edition",
+  "state": "RELEASE_HOLD",
+  "baseline": {
+    "device": "gt5note10lte",
+    "model": "SM-P555",
+    "api": 30,
+    "kernel": "3.10.108-g2c8e73d6",
+    "abi": "armeabi-v7a,armeabi",
+    "home": "com.android.launcher3/.uioverrides.QuickstepLauncher",
+    "preserve": [
+      "system",
+      "boot",
+      "recovery",
+      "userdata",
+      "com.samsung.android.app.notes",
+      "p555_emr"
+    ]
+  },
+  "clock": {
+    "frozen_revision": "2beb88cc73edae6e6565a1039fd5f92252e85741",
+    "renderer_build_revision": "7e40535d88180d82f05d07ff196d8862d8f9e65f",
+    "evidence": [
+      {
+        "run": 47795667373,
+        "scope": "dedicated host configuration, resize, dark mode, orientation, sleep/wake and reboot",
+        "state": "passed"
+      },
+      {
+        "run": 47829880947,
+        "scope": "native Launcher3 coexistence and restart recovery",
+        "state": "passed",
+        "jobs": [
+          146665671201,
+          146665671763
+        ]
+      }
+    ],
+    "signed_update": "pending",
+    "physical_acceptance": "pending"
+  },
+  "interface": {
+    "wallpapers": "historically imported",
+    "sounds": "historically imported",
+    "fonts": "partial; reverify existing local files",
+    "icons": "recipient-specific compatibility and activation pending",
+    "settings": "resource audit pending",
+    "quick_settings": "resource audit pending",
+    "date_weather": "unqualified; not included in accepted clock build"
+  },
+  "pen": {
+    "basic_input": "previously verified on physical device; preserve",
+    "automatic_startup": "previously verified",
+    "notes": "installed; preserve",
+    "button": "unresolved",
+    "insertion_sensor": "no verified transitions",
+    "module_route": "blocked: module interfaces absent, exact kernel configuration not exposed",
+    "screen_off_memo": "blocked by hardware events and wake support",
+    "air_command": "blocked by unqualified Samsung framework dependencies"
+  },
+  "security": {
+    "test_keys": "unresolved ROM-level issue",
+    "selinux": "permissive; no blind enforcement",
+    "adb": "review root/network exposure; do not disable recovery access without validation",
+    "patch_level": "not current; cannot repair through theme assets"
+  },
+  "release_gates": [
+    "signed version upgrade",
+    "target APK identity and overlay policy",
+    "integrated native UI verification",
+    "non-regression of existing pen and notes",
+    "device preflight and rollback",
+    "physical acceptance",
+    "security limitations explicitly disclosed"
+  ],
+  "decision": "No device mutation or proprietary APK publication. No permission changes or kernel replacement."
+}

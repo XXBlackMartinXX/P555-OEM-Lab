@@ -1,0 +1,77 @@
+name: Clock release-candidate and OEM resource qualification
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'release/**'
+      - '.github/workflows/release-candidate.yml'
+permissions:
+  contents: read
+concurrency:
+  group: p555-release-candidate
+  cancel-in-progress: true
+jobs:
+  clock-build-and-upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify release build and frozen source
+        run: |
+          python3 -m py_compile release/clock_build.py
+          python3 release/clock_build.py --self-test
+      - name: Set up exact qualified toolchain
+        run: |
+          (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-30" "build-tools;35.0.0")
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libsmali-java=2.5.2.git2771eae-4 python3-pil
+      - name: Build two versions with one ephemeral signing identity
+        env:
+          P555_EPHEMERAL_SIGNING_PASSWORD: emulator-test-only
+        run: |
+          set -euo pipefail
+          umask 077
+          w="$RUNNER_TEMP/p555-oem-qualified"
+          mkdir "$w"
+          python3 ci/oem/fetch_donor.py "$w/original.apk"
+          keytool -genkeypair -alias p555-clock -keystore "$w/test.p12" -storetype PKCS12 -storepass:env P555_EPHEMERAL_SIGNING_PASSWORD -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Ephemeral qualification only'
+          python3 release/clock_build.py --donor "$w/original.apk" --sdk "$ANDROID_HOME" --keystore "$w/test.p12" --out "$w/v1"
+          python3 release/clock_build.py --donor "$w/original.apk" --sdk "$ANDROID_HOME" --keystore "$w/test.p12" --out "$w/v2" --version 100001 --previous-receipt "$w/v1/receipt.json"
+          cp "$w/v1/clock-candidate.apk" "$w/oem.apk"
+          cp "$w/v2/clock-candidate.apk" "$w/oem-upgrade.apk"
+          (cd "$w"; sha256sum oem.apk oem-upgrade.apk > prepared.sha256)
+      - name: Prove same-key update on native Launcher3
+        env:
+          P555_TEST_NATIVE_HOME: '1'
+          P555_NATIVE_PLACEMENT: '1'
+          P555_NATIVE_SCENARIO: signed_upgrade
+        run: bash ci/android11-runtime.sh
+      - name: Delete all ephemeral APKs and signing key
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/p555-oem-qualified"
+  genuine-resource-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify inventory implementation
+        run: |
+          python3 -m py_compile release/resource_audit.py
+          python3 release/resource_audit.py --self-test
+      - name: Set up resource inspection tools
+        run: |
+          (set +o pipefail; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null; yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0")
+      - name: Inspect all three original hash-pinned OEM APKs
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/p555-resource-audit"
+          python3 ci/oem/fetch_donor.py "$RUNNER_TEMP/p555-resource-audit/SearchLauncherQuickStep.apk"
+          python3 release/resource_audit.py --fetch --aapt2 "$ANDROID_HOME/build-tools/35.0.0/aapt2" --donors "$RUNNER_TEMP/p555-resource-audit" --report "$RUNNER_TEMP/p555-resource-audit/report.json"
+      - name: Delete ephemeral OEM resources
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/p555-resource-audit"

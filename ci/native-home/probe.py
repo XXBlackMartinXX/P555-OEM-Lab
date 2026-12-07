@@ -635,18 +635,41 @@ def run():
 
     if placement:
         scenario=os.environ.get("P555_NATIVE_SCENARIO","coexistence")
-        require(scenario in ("coexistence","reinstall_recovery"),"unknown native scenario")
+        require(scenario in ("coexistence","reinstall_recovery","signed_upgrade"),"unknown native scenario")
         digital=next(x for x in PROVIDERS if "Digital" in x)
         analog=next(x for x in PROVIDERS if "Analog" in x)
         expected={}
         hosts={}
         place(digital,expected,hosts)
-        if scenario=="coexistence":
+        if scenario in ("coexistence","signed_upgrade"):
             # No uninstall between these placements. Accept only when
             # both providers own distinct bindings and update on one screen.
             place(analog,expected,hosts)
             verify_updates(expected,hosts,scenario)
             require(resolve()==original_home,"default launcher changed")
+            if scenario=="signed_upgrade":
+                # Test the new, owner-key-compatible version without uninstall,
+                # downgrading, force-stopping Launcher3 or clearing any data.
+                upgrade=work/"oem-upgrade.apk"
+                require(upgrade.is_file(),"qualified upgrade APK missing")
+                def version():
+                    raw=shell("dumpsys","package",OEM)
+                    m=re.search(r"\bversionCode=(\d+)\b",raw)
+                    require(m is not None,"installed version unavailable")
+                    return int(m.group(1))
+                require(version()==100000,"unexpected initial version")
+                require("Success" in e("install","-r",str(upgrade)),"same-key upgrade failed")
+                require(version()==100001,"upgrade did not advance version")
+                home()
+                deadline=time.monotonic()+35
+                while time.monotonic()<deadline:
+                    if bindings(shell("dumpsys","appwidget"))==expected:
+                        break
+                    time.sleep(1)
+                require(bindings(shell("dumpsys","appwidget"))==expected,"upgrade lost original native widget bindings")
+                verify_updates(expected,hosts,"after_signed_upgrade")
+                require(resolve()==original_home,"launcher changed after update")
+                print("PASS: same-key version upgrade preserved both native widget IDs and live rendering")
             uninstall_oem()
             print("PASS: both OEM clocks coexist and update on the same native Launcher3 framebuffer")
         else:

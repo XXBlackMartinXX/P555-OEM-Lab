@@ -1,0 +1,17 @@
+# Never commit original/rebuilt OEM files, local signing material or receipts.
+*.apk
+*.apkm
+*.apks
+*.aab
+*.dex
+*.p12
+*.jks
+*.keystore
+*.pem
+*.key
+__pycache__/
+*.pyc
+/build/
+/out/
+/local/
+/receipts/
