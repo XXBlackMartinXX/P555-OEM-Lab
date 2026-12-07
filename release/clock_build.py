@@ -100,19 +100,34 @@ def entries(path):
         names=z.namelist()
         need(len(names)==len(set(names)) and z.testzip() is None,"invalid APK ZIP")
         return {n:hashlib.sha256(z.read(n)).hexdigest() for n in names if not signature_entry(n)}
-def apply_version(src,dst,version):
+def apply_version(src,dst,version,previous_version=BASE):
     from copy import copy
-    with zipfile.ZipFile(src) as z,zipfile.ZipFile(dst,"x") as out:
-        need(len(z.namelist())==len(set(z.namelist())),"duplicate APK entry")
-        out.comment=z.comment
-        for i in z.infolist():
-            data=z.read(i)
-            if i.filename=="AndroidManifest.xml":
-                data=versioned_manifest(data,version)
-            out.writestr(copy(i),data)
-    a,b=entries(src),entries(dst)
+    need(type(version) is int and type(previous_version) is int and
+         (version==previous_version+1 or version==previous_version==BASE),
+         "only initial packaging or a one-step version update is supported")
+    expected_before=frozen_manifest(previous_version)
+    expected_after=frozen_manifest(version)
+    original_digest=digest(src)
+    a=entries(src)
+    with zipfile.ZipFile(src) as z:
+        need(z.read("AndroidManifest.xml")==expected_before,"unexpected prior binary manifest")
+        retained=[i for i in z.infolist() if not signature_entry(i.filename)]
+        with zipfile.ZipFile(dst,"x") as out:
+            out.comment=z.comment
+            for i in retained:
+                data=expected_after if i.filename=="AndroidManifest.xml" else z.read(i)
+                out.writestr(copy(i),data)
+        with zipfile.ZipFile(dst) as out:
+            need(out.testzip() is None,"repacked ZIP integrity failure")
+            need(out.namelist()==[i.filename for i in retained],"repacked entry order or inventory changed")
+            need(all(out.getinfo(i.filename).compress_type==i.compress_type for i in retained),
+                 "repacked compression methods changed")
+            need(not any(signature_entry(n) for n in out.namelist()),"stale signature entries retained")
+            need(out.read("AndroidManifest.xml")==expected_after,"wrong repacked manifest")
+    b=entries(dst)
     need(a.keys()==b.keys() and all(a[n]==b[n] for n in a if n!="AndroidManifest.xml"),
          "version-only edit changed payload")
+    need(digest(src)==original_digest,"source APK changed during version update")
 def verify_badging(badging,version):
     # AAPT2 changed the minimum SDK label in the newer manifest dumper.
     # Require one, and only one, exact minimum and target SDK declaration.
@@ -124,15 +139,15 @@ def verify_badging(badging,version):
     need(minimum==["30"] and target==["29"],"qualified SDK metadata changed")
     need(not re.search(r"(?m)^uses-permission",badging),"unexpected requested permission")
     need(not re.search(r"(?m)^application-debuggable",badging),"candidate is debuggable")
-def verify_manifest(apk,version):
-    # Independently compare the signed APK's actual binary manifest to the
-    # frozen metadata generator, with ONLY the requested versionCode changed.
+def frozen_manifest(version):
     verify_sources()
     sys.path.insert(0,str(OEM))
     import build_candidate as base
-    expected=versioned_manifest(base.metadata()["AndroidManifest.xml"],version)
+    return versioned_manifest(base.metadata()["AndroidManifest.xml"],version)
+def verify_manifest(apk,version):
+    # Compare the signed binary manifest independently to frozen metadata.
     with zipfile.ZipFile(apk) as z:
-        need(z.read("AndroidManifest.xml")==expected,"signed binary manifest differs from qualified metadata")
+        need(z.read("AndroidManifest.xml")==frozen_manifest(version),"signed binary manifest differs from qualified metadata")
 def verify_signed(apk,bt,version,expected_entries):
     run(bt/"zipalign","-c","4",apk)
     cert=run(bt/"apksigner","verify","--verbose","--print-certs","--min-sdk-version","30",apk,capture=True)
@@ -190,6 +205,7 @@ def self_test():
             z.writestr("AndroidManifest.xml",raw)
             z.writestr("classes.dex",b"fixture")
             z.writestr("resources.arsc",b"fixture resources")
+            z.writestr("META-INF/NOTICE.txt",b"retain notice")
         apply_version(t/"before.zip",t/"after.zip",BASE+1)
         verify_manifest(t/"before.zip",BASE)
         verify_manifest(t/"after.zip",BASE+1)
@@ -199,6 +215,31 @@ def self_test():
         a,b=entries(t/"before.zip"),entries(t/"after.zip")
         need(a["classes.dex"]==b["classes.dex"] and a["resources.arsc"]==b["resources.arsc"],
              "synthetic payload changed")
+        # A synthetic signed ZIP models previous v1 signature entries. The
+        # actual same-key signed update is independently exercised in CI.
+        with zipfile.ZipFile(t/"after.zip") as old,zipfile.ZipFile(t/"signed.zip","x") as signed:
+            for info in old.infolist():
+                signed.writestr(info.filename,old.read(info),compress_type=info.compress_type)
+            for name in ("META-INF/MANIFEST.MF","META-INF/CERT.SF","META-INF/CERT.RSA"):
+                signed.writestr(name,b"stale signature")
+        prior_hash=digest(t/"signed.zip")
+        apply_version(t/"signed.zip",t/"next.zip",BASE+2,BASE+1)
+        verify_manifest(t/"next.zip",BASE+2)
+        prior_payload=entries(t/"signed.zip")
+        next_payload=entries(t/"next.zip")
+        need(prior_payload.keys()==next_payload.keys() and
+             all(prior_payload[n]==next_payload[n] for n in prior_payload if n!="AndroidManifest.xml"),
+             "fixture update changed unrelated bytes")
+        with zipfile.ZipFile(t/"next.zip") as z:
+            need(not any(signature_entry(n) for n in z.namelist()),"fixture stale signature remains")
+            need(z.read("META-INF/NOTICE.txt")==b"retain notice","notice removed")
+        need(digest(t/"signed.zip")==prior_hash,"fixture original signed ZIP changed")
+        for old_version,new_version in ((BASE,BASE+1),(BASE+1,BASE+3),(BASE+1,BASE)):
+            try:apply_version(t/"signed.zip",t/"rejected.zip",new_version,old_version)
+            except RuntimeError:pass
+            else:raise AssertionError("wrong source or nonmonotonic version accepted")
+            need(not (t/"rejected.zip").exists(),"invalid update generated output")
+        print("PASS: signed archive reuse, stale signature removal, unchanged non-manifest payload and three negative cases")
         (t/"clock-candidate.apk").write_bytes(b"fixture")
         rec={"package":PACKAGE,"clock_source_revision":PIN,"version_code":BASE,
              "signer_sha256":"a"*64,"apk_sha256":digest(t/"clock-candidate.apk")}
@@ -226,11 +267,12 @@ def build(a):
     need((previous is None and a.version==BASE) or previous is not None,"prior receipt required for upgrade")
     bt=a.sdk/"build-tools"/"35.0.0";jar=a.sdk/"platforms"/"android-30"/"android.jar"
     need(jar.is_file() and all((bt/x).is_file() for x in ("d8","aapt2","zipalign","apksigner")),"exact SDK build tools missing")
-    for tool in ("javac","jar","smali","baksmali","dpkg-query"):
-        need(shutil.which(tool),tool+" missing")
-    need(run("dpkg-query","-W",package_version_format(),"libsmali-java",capture=True).strip()=="2.5.2.git2771eae-4",
-         "assembler package version differs from qualified environment")
-    print("PASS: exact qualified assembler version verified")
+    if not previous:
+        for tool in ("javac","jar","smali","baksmali","dpkg-query"):
+            need(shutil.which(tool),tool+" missing")
+        need(run("dpkg-query","-W",package_version_format(),"libsmali-java",capture=True).strip()=="2.5.2.git2771eae-4",
+             "assembler package version differs from qualified environment")
+        print("PASS: exact qualified assembler version verified")
     if previous:
         need(previous.get("source_blob_lock")==LOCK and previous.get("donor_sha256")==DONOR,
              "prior receipt source identity mismatch")
@@ -248,18 +290,28 @@ def build(a):
     del password
     with tempfile.TemporaryDirectory(prefix=".p555-build-",dir=a.out.parent) as temp:
         t=Path(temp)
-        (t/"classes").mkdir();(t/"dex").mkdir();(t/"result").mkdir()
-        run("javac","--release","8","-classpath",jar,"-d",t/"classes",OEM/"Bootstrap.java")
-        run("jar","cf",t/"bootstrap.jar","-C",t/"classes",".")
-        run(bt/"d8","--min-api","30","--lib",jar,"--output",t/"dex",t/"bootstrap.jar")
-        run(sys.executable,OEM/"build_candidate.py",a.donor,t/"dex/classes.dex",t/"before.apk")
-        run(sys.executable,OEM/"limit_bitmap.py",t/"before.apk",t/"qualified.apk")
-        apply_version(t/"qualified.apk",t/"versioned.apk",a.version)
+        (t/"result").mkdir()
+        if previous:
+            need(digest(prior)==previous["apk_sha256"],"prior APK changed after signature verification")
+            apply_version(prior,t/"versioned.apk",a.version,previous["version_code"])
+            print("PASS: version-only update reuses exact previously signed and verified payload; no DEX rebuild")
+        else:
+            (t/"classes").mkdir();(t/"dex").mkdir()
+            run("javac","--release","8","-classpath",jar,"-d",t/"classes",OEM/"Bootstrap.java")
+            run("jar","cf",t/"bootstrap.jar","-C",t/"classes",".")
+            run(bt/"d8","--min-api","30","--lib",jar,"--output",t/"dex",t/"bootstrap.jar")
+            run(sys.executable,OEM/"build_candidate.py",a.donor,t/"dex/classes.dex",t/"before.apk")
+            run(sys.executable,OEM/"limit_bitmap.py",t/"before.apk",t/"qualified.apk")
+            apply_version(t/"qualified.apk",t/"versioned.apk",a.version)
         payload=entries(t/"versioned.apk")
         need(not any(n.startswith("lib/") for n in payload),"native library not accepted for ARM32")
         if previous:
-            need(previous.get("payload_entries")=={**payload,"AndroidManifest.xml":previous.get("payload_entries",{}).get("AndroidManifest.xml")},
+            old_payload=previous["payload_entries"]
+            need(old_payload.keys()==payload.keys() and
+                 all(old_payload[n]==payload[n] for n in old_payload if n!="AndroidManifest.xml"),
                  "upgrade changed non-manifest payload")
+            need(payload["AndroidManifest.xml"]!=old_payload["AndroidManifest.xml"],
+                 "upgrade did not change version manifest")
         run(bt/"zipalign","-f","4",t/"versioned.apk",t/"aligned.apk")
         apk=t/"result/clock-candidate.apk"
         run(bt/"apksigner","sign","--ks",a.keystore,"--ks-key-alias",a.alias,
@@ -271,7 +323,10 @@ def build(a):
         receipt={"state":"BUILD_ONLY_RELEASE_HOLD","package":PACKAGE,"version_code":a.version,
                  "clock_source_revision":PIN,"source_blob_lock":LOCK,"donor_sha256":DONOR,
                  "apk_sha256":digest(apk),"signer_sha256":signer,"payload_entries":payload,
+                 "build_mode":"verified_signed_payload_version_update" if previous else "frozen_source_initial_build",
                  "device_installation_approved":False}
+        if previous:
+            receipt["previous_apk_sha256"]=previous["apk_sha256"]
         (t/"result/receipt.json").write_text(json.dumps(receipt,indent=2,sort_keys=True)+"\n",encoding="utf-8")
         need(not a.out.exists(),"output path appeared during build")
         (t/"result").rename(a.out)

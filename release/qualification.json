@@ -42,16 +42,22 @@
         "state": "passed"
       }
     ],
-    "signed_update": "assembler gate passed; AAPT2 minimum SDK label mismatch corrected; signed upgrade runtime pending",
-    "physical_acceptance": "pending"
+    "signed_update": "version-only update now reuses exact verified signed APK payload; runtime acceptance pending",
+    "physical_acceptance": "pending",
+    "initial_signed_build": {
+      "run": 47921847289,
+      "job": 146986665730,
+      "state": "passed_initial_build",
+      "scope": "version 100000 exact frozen binary manifest, payload and ephemeral signing identity; second independent compilation produced nonidentical payload"
+    }
   },
   "interface": {
     "wallpapers": "historically imported",
     "sounds": "historically imported",
     "fonts": "partial; reverify existing local files",
     "icons": "recipient-specific compatibility and activation pending",
-    "settings": "donor inventory verified; target artwork and policy comparison implemented; runtime not qualified",
-    "quick_settings": "donor inventory verified; target artwork and policy comparison implemented; runtime not qualified",
+    "settings": "emulator policy audit complete; no eligible public overlay; preserve native Settings pending actual target comparison",
+    "quick_settings": "emulator policy audit complete; no eligible public overlay; preserve native SystemUI pending actual target comparison",
     "date_weather": "unqualified; not included in accepted clock build",
     "donor_inventory": {
       "run": 47912115684,
@@ -71,6 +77,33 @@
           "raster_font": 582
         }
       }
+    },
+    "target_comparison": {
+      "run": 47921847289,
+      "job": 146986666258,
+      "state": "passed_audit_no_eligible_public_overlays",
+      "environment": "AOSP API 30 x86_64 emulator only",
+      "counts": {
+        "launcher": {
+          "shared_names": 2497,
+          "matching_raster_or_font_names": 12,
+          "overlayable": 0,
+          "candidates": 0
+        },
+        "settings": {
+          "shared_names": 11482,
+          "matching_raster_or_font_names": 223,
+          "overlayable": 0,
+          "candidates": 0
+        },
+        "systemui": {
+          "shared_names": 8833,
+          "matching_raster_or_font_names": 253,
+          "overlayable": 0,
+          "candidates": 0
+        }
+      },
+      "limitation": "No explicitly public actor-free target resources under the conservative policy. No bypass, installation or activation. Exact tablet target APK comparison remains outstanding."
     }
   },
   "pen": {
