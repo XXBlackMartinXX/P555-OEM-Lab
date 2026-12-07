@@ -51,6 +51,9 @@ def run(*args,env=None,capture=False):
                      stderr=subprocess.STDOUT if capture else None,text=True,timeout=240)
     need(r.returncode==0,Path(str(args[0])).name+" failed with exit "+str(r.returncode))
     return r.stdout if capture else ""
+def package_version_format():
+    # No shell interpolation: subprocess passes this exact argument.
+    return "-f="+chr(36)+"{Version}"
 def u32(b,p):
     return struct.unpack_from("<I",b,p)[0]
 def versioned_manifest(raw,version):
@@ -136,6 +139,10 @@ def prior_receipt(path,version):
     return obj
 def self_test():
     verify_sources()
+    if shutil.which("dpkg-query"):
+        result=run("dpkg-query","-W",package_version_format(),"dpkg",capture=True).strip()
+        need(re.fullmatch(r"[0-9][0-9A-Za-z.+:~\-]*",result),"dpkg formatter returned invalid version")
+        print("PASS: live dpkg version formatter")
     sys.path.insert(0,str(OEM))
     import build_candidate as base
     raw=base.metadata()["AndroidManifest.xml"]
@@ -186,14 +193,24 @@ def build(a):
     need(jar.is_file() and all((bt/x).is_file() for x in ("d8","aapt2","zipalign","apksigner")),"exact SDK build tools missing")
     for tool in ("javac","jar","smali","baksmali","dpkg-query"):
         need(shutil.which(tool),tool+" missing")
-    need(run("dpkg-query","-W","-f=\${Version}","libsmali-java",capture=True).strip()=="2.5.2.git2771eae-4",
+    need(run("dpkg-query","-W",package_version_format(),"libsmali-java",capture=True).strip()=="2.5.2.git2771eae-4",
          "assembler package version differs from qualified environment")
+    print("PASS: exact qualified assembler version verified")
+    if previous:
+        need(previous.get("source_blob_lock")==LOCK and previous.get("donor_sha256")==DONOR,
+             "prior receipt source identity mismatch")
+        prior=a.previous_receipt.parent/"clock-candidate.apk"
+        need(verify_signed(prior,bt,previous["version_code"],previous.get("payload_entries"))==
+             previous["signer_sha256"],"previous signing receipt does not match actual APK")
+        print("PASS: prior APK signature and complete payload independently reverified")
     password=os.environ.get("P555_EPHEMERAL_SIGNING_PASSWORD") if os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" else None
     if password is None:
         password=getpass.getpass("Local signing keystore password (not saved): ")
     need(bool(password),"empty signing password")
     env=os.environ.copy();env["P555_LOCAL_KS_PASS"]=password
     env.pop("P555_EPHEMERAL_SIGNING_PASSWORD",None)
+    os.environ.pop("P555_EPHEMERAL_SIGNING_PASSWORD",None)
+    del password
     with tempfile.TemporaryDirectory(prefix=".p555-build-",dir=a.out.parent) as temp:
         t=Path(temp)
         (t/"classes").mkdir();(t/"dex").mkdir();(t/"result").mkdir()
