@@ -1,8 +1,8 @@
-"""Native Launcher3 catalog probe in a disposable API 30 guest.
+"""Native Launcher3 widget placement and recovery tests in a disposable API 30 guest.
 
-Never changes the physical tablet, replaces the launcher, or grants widget
-binding privileges to another app. This is a catalog/discovery gate, not a
-widget placement or visual-fidelity qualification.
+Never changes the physical tablet, replaces the launcher, clears launcher
+data, or grants widget binding privileges to another app. No physical-device
+or human visual-fidelity acceptance is implied.
 """
 import hashlib
 import io
@@ -62,7 +62,7 @@ def available_points(root):
     for n in workspace.iter("node"):
         if n is workspace or not bounds(n):
             continue
-        if n.get("clickable") == "true" or any(labels(n)):
+        if n.get("clickable") == "true" or any(labels(n)) or n.get("class","").endswith("AppWidgetHostView"):
             blocked.append(bounds(n))
     result = []
     for y in range(b+48, d-96, 48):
@@ -260,6 +260,54 @@ def diagnostic_fixtures():
     assert not native_image_candidates(ET.fromstring('<hierarchy><node package="com.android.launcher3" class="android.widget.ImageView" resource-id="com.android.launcher3:id/clock_image" bounds="[0,0][50,50]"/></hierarchy>'),ids)
     print("PASS: native host scoped resource-alias positive and negative fixtures")
 
+def launcher_hosts(root):
+    return {bounds(n) for n in own_nodes(root)
+            if n.get("class","").endswith("LauncherAppWidgetHostView")}
+
+def contains(outer,inner):
+    return outer[0]<=inner[0]<inner[2]<=outer[2] and outer[1]<=inner[1]<inner[3]<=outer[3]
+
+def overlaps(a,b):
+    return min(a[2],b[2])>max(a[0],b[0]) and min(a[3],b[3])>max(a[1],b[1])
+
+def host_regions(root,image_ids,hosts):
+    candidates=native_image_candidates(root,image_ids)
+    result={}
+    for wid,host in hosts.items():
+        scoped={r:mode for r,mode in candidates.items() if contains(host,r)}
+        if not scoped:
+            return None
+        area=lambda r:(r[2]-r[0])*(r[3]-r[1])
+        region=max(scoped,key=area)
+        require(sum(area(r)==area(region) for r in scoped)==1,"ambiguous native host image surfaces")
+        require(sum(contains(h,region) for h in hosts.values())==1,"image belongs to multiple widget hosts")
+        result[wid]=(region,scoped[region])
+    return result
+
+def pair_fixtures():
+    ids={OEM+":id/clock_image"}
+    root=ET.fromstring('''<hierarchy>
+      <node package="com.android.launcher3" class="android.appwidget.AppWidgetHostView" bounds="[0,0][768,200]"/>
+      <node package="com.android.launcher3" class="com.android.launcher3.widget.LauncherAppWidgetHostView" bounds="[20,200][260,380]">
+        <node package="com.nothing.launcher" class="android.widget.ImageView" resource-id="com.nothing.launcher:id/clock_image" bounds="[40,220][240,360]"/>
+      </node>
+      <node package="com.android.launcher3" class="com.android.launcher3.widget.LauncherAppWidgetHostView" bounds="[280,200][520,380]">
+        <node package="com.android.launcher3" class="android.widget.ImageView" resource-id="com.android.launcher3:id/clock_image" bounds="[300,220][500,360]"/>
+      </node></hierarchy>''')
+    hosts={3:(20,200,260,380),4:(280,200,520,380)}
+    assert launcher_hosts(root)==set(hosts.values())
+    regions=host_regions(root,ids,hosts)
+    assert regions[3][0]==(40,220,240,360) and regions[4][0]==(300,220,500,360)
+    assert not overlaps(regions[3][0],regions[4][0])
+    assert host_regions(root,ids,{3:(20,200,260,380),4:(530,200,750,380)}) is None
+    try:
+        host_regions(root,ids,{3:hosts[3],4:hosts[3]})
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("ambiguous host association accepted")
+    print("PASS: separate native widget host association, overlap and missing-image rejection fixtures")
+
 def placement_fixtures():
     raw='''  resource 0x7f1101cf string/clock_a
     () "Analog clock"
@@ -292,6 +340,7 @@ Hosts:
     assert picker_preview(root,"Analog clock") is None
     print("PASS: native placement resource, binding and preview fixtures")
     diagnostic_fixtures()
+    pair_fixtures()
 
 def run():
     require(os.environ.get("GITHUB_ACTIONS") == "true" and
@@ -426,52 +475,82 @@ def run():
         tap(style[0])
         print("PASS: genuine digital clock configuration completed from Launcher3")
         return True
-    def render_sample(expected_id,provider,counts,observations):
-        # Return reason-specific observations rather than silently timing out.
+    def sample_widgets(expected,hosts,counts,observations):
+        # Both image regions must be visible in one native-home hierarchy
+        # and sampled from the very same framebuffer.
         if not focus():
             counts["not_foreground"]+=1
             return None
-        current=bindings(shell("dumpsys","appwidget"))
-        if current!={expected_id:(HOME,provider,True)}:
+        if bindings(shell("dumpsys","appwidget"))!=expected:
             counts["binding_or_views_missing"]+=1
             return None
         root=hierarchy()
         if not focus():
             counts["lost_focus_during_dump"]+=1
             return None
-        candidates=native_image_candidates(root,image_ids)
-        if not candidates:
-            counts["no_verified_image_node"]+=1
-            # Keep bounded, non-content diagnostics; no screenshots or OEM
-            # binaries are published. Resource ID names are not logged.
-            observations["node_types"]=Counter(n.get("class","").split(".")[-1]
-                                             for n in root.iter("node"))
-            observations["host_views"]=[bounds(n) for n in root.iter("node")
-                                        if n.get("class","").endswith("AppWidgetHostView")]
-            observations["image_views"]=[(bounds(n),n.get("package","") in (HOME,OEM),
-                                        n.get("resource-id","") in image_ids)
-                                       for n in root.iter("node")
-                                       if n.get("class","").endswith("ImageView")][:16]
+        if not set(hosts.values()).issubset(launcher_hosts(root)):
+            counts["native_host_geometry_changed"]+=1
+            observations["current_launcher_hosts"]=sorted(launcher_hosts(root))
             return None
-        region=max(candidates,key=lambda r:(r[2]-r[0])*(r[3]-r[1]))
-        area=lambda r:(r[2]-r[0])*(r[3]-r[1])
-        require(sum(area(r)==area(region) for r in candidates)==1,"ambiguous native image surfaces")
+        regions=host_regions(root,image_ids,hosts)
+        if regions is None:
+            counts["no_verified_image_node"]+=1
+            observations["node_types"]=dict(Counter(n.get("class","").split(".")[-1] for n in root.iter("node")))
+            observations["current_launcher_hosts"]=sorted(launcher_hosts(root))
+            observations["candidate_regions"]=list(native_image_candidates(root,image_ids))
+            return None
+        require(all(not overlaps(a[0],b[0]) for i,a in regions.items()
+                    for j,b in regions.items() if i<j),"widget image regions overlap")
         data=screenshot()
         if not focus():
             counts["lost_focus_during_capture"]+=1
             return None
+        if bindings(shell("dumpsys","appwidget"))!=expected:
+            counts["binding_changed_during_capture"]+=1
+            return None
+        result={}
         with Image.open(io.BytesIO(data)) as frame:
-            pixels=frame.convert("RGB").crop(region)
-            palette=pixels.getcolors(maxcolors=65536)
-            if palette is not None and len(palette)<2:
-                counts["uniform_image"]+=1
-                return None
-            counts["valid_image_sample"]+=1
-            observations["image_evidence"]=candidates[region]
-            observations["region"]=region
-            # Use only actual clock-region pixels. System status-bar changes
-            # and other home-screen elements cannot satisfy this test.
-            return region,hashlib.sha256(pixels.tobytes()).hexdigest()
+            frame=frame.convert("RGB")
+            for wid,(region,mode) in regions.items():
+                pixels=frame.crop(region)
+                palette=pixels.getcolors(maxcolors=65536)
+                if palette is not None and len(palette)<2:
+                    counts["uniform_image"]+=1
+                    return None
+                result[wid]=(region,hashlib.sha256(pixels.tobytes()).hexdigest())
+        observations["regions"]={wid:value[0] for wid,value in regions.items()}
+        observations["evidence"]={wid:value[1] for wid,value in regions.items()}
+        counts["valid_joint_frame"]+=1
+        return result
+    def verify_updates(expected,hosts,scenario):
+        first=None
+        first_at=None
+        counts=Counter()
+        observations={}
+        distinct={wid:set() for wid in expected}
+        deadline=time.monotonic()+210
+        passed=False
+        while time.monotonic()<deadline:
+            sample=sample_widgets(expected,hosts,counts,observations)
+            if sample is not None:
+                for wid,(_,digest) in sample.items():
+                    distinct[wid].add(digest)
+                if first is None:
+                    first=sample
+                    first_at=time.monotonic()
+                else:
+                    require(all(sample[wid][0]==first[wid][0] for wid in expected),
+                            "native widget image bounds changed unexpectedly")
+                    if time.monotonic()-first_at>=61 and all(sample[wid][1]!=first[wid][1] for wid in expected):
+                        for wid in expected:
+                            print("PASS: native Launcher3 rendered "+expected[wid][1]+" id="+str(wid)+
+                                  " image="+str(sample[wid][0])+" live crop SHA-256="+sample[wid][1],flush=True)
+                        passed=True
+                        break
+            time.sleep(2)
+        observations["distinct_valid_crops"]={wid:len(v) for wid,v in distinct.items()}
+        report_diagnostics(scenario,counts,observations)
+        require(passed,"native widget joint visible-image/minute-update evidence incomplete: "+scenario)
     def report_diagnostics(provider,counts,observations):
         print("Native sample result:",provider,dict(counts),observations,flush=True)
         power=shell("dumpsys","power")
@@ -490,86 +569,109 @@ def run():
         log=shell("logcat","-d","-t","350","-s","AndroidRuntime","AppWidgetServiceImpl","LauncherAppWidgetHostView")
         if log:
             print(log[:12000],flush=True)
-    if placement:
-        # Each provider is placed on the untouched native home in its own
-        # install/remove cycle. Dedicated-host simultaneous operation is
-        # already qualified; this isolates native workspace placement.
-        order=sorted(PROVIDERS,key=lambda p:("Digital" not in p,p))
-        for index,provider in enumerate(order):
-            if index:
-                install_oem()
-            require(not bindings(shell("dumpsys","appwidget")),"unexpected preexisting OEM binding")
-            home()
-            points=available_points(hierarchy())
-            require(points,"no verified unoccupied native workspace point")
-            drop_x,drop_y=points[0]
-            root,group=open_picker()
-            name=provider_labels[provider]
+    def place(provider,expected,hosts):
+        require(bindings(shell("dumpsys","appwidget"))==expected,"unexpected preexisting OEM bindings")
+        home()
+        initial=hierarchy()
+        baseline=launcher_hosts(initial)
+        require(set(hosts.values()).issubset(baseline),"existing native host no longer visible")
+        points=available_points(initial)
+        if hosts:
+            # Prefer space well away from the accepted existing widget.
+            # No fixed screen coordinates and no launcher database edits.
+            def distance(point):
+                return min(abs(point[0]-center(h)[0])+abs(point[1]-center(h)[1]) for h in hosts.values())
+            points=[(x,y) for x,y in points if all(
+                not (a-84<=x<=c+84 and b-60<=y<=d+60) for a,b,c,d in hosts.values())]
+            points.sort(key=distance,reverse=True)
+        require(points,"no verified unoccupied native workspace point")
+        drop_x,drop_y=points[0]
+        root,group=open_picker()
+        name=provider_labels[provider]
+        preview=picker_preview(root,name)
+        if preview is None:
+            tap(group)
+        seen=set()
+        for _ in range(12):
+            root=hierarchy()
             preview=picker_preview(root,name)
-            if preview is None:
-                tap(group)
-            seen=set()
-            for _ in range(12):
+            if preview:
+                break
+            fingerprint=hashlib.sha256(ET.tostring(root)).hexdigest()
+            require(fingerprint not in seen,"widget preview search stalled")
+            seen.add(fingerprint)
+            scroll(root)
+        require(preview is not None,"native widget preview missing: "+name)
+        x,y=center(preview)
+        shell("input","draganddrop",str(x),str(y),str(drop_x),str(drop_y),"1600")
+        configured=False
+        selected=None
+        host=None
+        for _ in range(35):
+            if not configured and configure_if_required():
+                configured=True
+            current=bindings(shell("dumpsys","appwidget"))
+            require(all(current.get(wid)==value for wid,value in expected.items()),"existing OEM binding lost or changed")
+            added={wid:v for wid,v in current.items() if wid not in expected}
+            require(all(v[:2]==(HOME,provider) for v in added.values()),"unexpected host or provider after native placement")
+            require(len(added)<=1,"duplicate new OEM widget bindings")
+            if len(added)==1 and focus() and next(iter(added.values()))[2]:
                 root=hierarchy()
-                preview=picker_preview(root,name)
-                if preview:
+                now=launcher_hosts(root)
+                if baseline.issubset(now) and len(now-baseline)==1:
+                    selected=next(iter(added))
+                    host=next(iter(now-baseline))
                     break
-                fingerprint=hashlib.sha256(ET.tostring(root)).hexdigest()
-                require(fingerprint not in seen,"widget preview search stalled")
-                seen.add(fingerprint)
-                scroll(root)
-            require(preview is not None,"native widget preview missing: "+name)
-            x,y=center(preview)
-            shell("input","draganddrop",str(x),str(y),str(drop_x),str(drop_y),"1600")
-            configured=False
-            selected=None
-            for _ in range(35):
-                if not configured and configure_if_required():
-                    configured=True
-                current=bindings(shell("dumpsys","appwidget"))
-                require(all(v[:2]==(HOME,provider) for v in current.values()),"unexpected host or provider after native placement")
-                require(len(current)<=1,"duplicate OEM native widget bindings")
-                if len(current)==1 and focus() and next(iter(current.values()))[2]:
-                    selected=next(iter(current))
-                    break
-                time.sleep(1)
-            require(selected is not None,"native placement did not establish a rendered binding")
-            if "Digital" in provider:
-                require(configured,"digital widget configuration was not observed")
-            first=None
-            first_at=None
-            counts=Counter()
-            observations={}
-            distinct=set()
-            # The prior analog run passed. Preserve the same actual binding and
-            # time-change gate. Use a wall-clock deadline rather than an
-            # iteration count that is distorted by adb/uiautomator delays.
-            deadline=time.monotonic()+210
-            passed=False
-            while time.monotonic()<deadline:
-                sample=render_sample(selected,provider,counts,observations)
-                if sample is not None:
-                    distinct.add(sample[1])
-                    if first is None:
-                        first=sample
-                        first_at=time.monotonic()
-                    else:
-                        require(sample[0]==first[0],"native widget image bounds changed unexpectedly")
-                        if time.monotonic()-first_at>=61 and sample[1]!=first[1]:
-                            print("PASS: native Launcher3 placed "+provider+" id="+str(selected)+
-                                  " image="+str(sample[0])+" live crop SHA-256="+sample[1],flush=True)
-                            passed=True
-                            break
-                time.sleep(2)
-            observations["distinct_valid_crops"]=len(distinct)
-            report_diagnostics(provider,counts,observations)
-            require(passed,"native widget visible-image/minute-update evidence incomplete: "+provider)
-            require(resolve()==original_home,"native launcher replaced")
+            time.sleep(1)
+        require(selected is not None and host is not None,
+                "native placement did not establish a uniquely associated visible host")
+        if "Digital" in provider:
+            require(configured,"digital widget configuration was not observed")
+        require(all(not overlaps(host,h) for h in hosts.values()),"new native widget overlaps existing host")
+        expected[selected]=(HOME,provider,True)
+        hosts[selected]=host
+        print("PASS: native placement owns "+provider+" id="+str(selected)+" host="+str(host),flush=True)
+        return selected
+
+    if placement:
+        scenario=os.environ.get("P555_NATIVE_SCENARIO","coexistence")
+        require(scenario in ("coexistence","reinstall_recovery"),"unknown native scenario")
+        digital=next(x for x in PROVIDERS if "Digital" in x)
+        analog=next(x for x in PROVIDERS if "Analog" in x)
+        expected={}
+        hosts={}
+        place(digital,expected,hosts)
+        if scenario=="coexistence":
+            # No uninstall between these placements. Accept only when
+            # both providers own distinct bindings and update on one screen.
+            place(analog,expected,hosts)
+            verify_updates(expected,hosts,scenario)
+            require(resolve()==original_home,"default launcher changed")
             uninstall_oem()
+            print("PASS: both OEM clocks coexist and update on the same native Launcher3 framebuffer")
+        else:
+            verify_updates(expected,hosts,"before_reinstall")
+            uninstall_oem()
+            # The two preceding runs failed after reinstall without a
+            # launcher restart. Test this narrowly scoped recovery, not
+            # a claimed root-cause repair. Never clear launcher data.
+            require(shell("getprop","ro.kernel.qemu")=="1","not an emulator")
+            shell("am","force-stop",HOME)
+            home()
+            require(resolve()==original_home,"launcher changed during restart")
+            require(not bindings(shell("dumpsys","appwidget")),"OEM bindings persisted after uninstall")
+            require(not launcher_hosts(hierarchy()) & set(hosts.values()),
+                    "prior OEM host still visible after restart")
+            install_oem()
+            expected={}
+            hosts={}
+            place(analog,expected,hosts)
+            verify_updates(expected,hosts,"after_reinstall_launcher_restart")
+            uninstall_oem()
+            print("PASS: native launcher restart recovery after OEM uninstall and reinstall")
         crashes=shell("logcat","-b","crash","-d")
         require(not re.search(r"com\.nothing\.launcher|com\.android\.launcher3",crashes),"native launcher or OEM crash detected")
-        print("PASS: both genuine clock providers individually placed, rendered, updated and removed on unchanged native Launcher3")
-        print("RELEASE HOLD: simultaneous native placement, physical tablet and visual acceptance not established")
+        print("RELEASE HOLD: exact tablet launcher, physical hardware and human visual acceptance remain unqualified")
         return
     root,group=open_picker()
     data=e("exec-out","screencap","-p",binary=True)

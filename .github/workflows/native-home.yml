@@ -12,6 +12,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   native-home:
+    name: native-home (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [coexistence, reinstall_recovery]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -38,6 +43,7 @@ jobs:
         env:
           P555_TEST_NATIVE_HOME: '1'
           P555_NATIVE_PLACEMENT: '1'
+          P555_NATIVE_SCENARIO: ${{ matrix.scenario }}
         run: bash ci/android11-runtime.sh
       - name: Delete all temporary OEM material
         if: always()
