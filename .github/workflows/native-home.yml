@@ -1,0 +1,40 @@
+name: Native Launcher3 OEM catalog
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/native-home.yml'
+      - 'ci/native-home/**'
+permissions:
+  contents: read
+concurrency:
+  group: p555-native-home
+  cancel-in-progress: true
+jobs:
+  native-home:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify isolated probe
+        run: |
+          bash -n ci/android11-runtime.sh ci/oem/prepare.sh
+          python3 -m py_compile ci/native-home/probe.py
+          python3 ci/native-home/probe.py --self-test
+      - name: Fetch pinned donor
+        run: python3 ci/oem/fetch_donor.py "$RUNNER_TEMP/p555-original.apk"
+      - name: Build the unchanged qualified clock candidate
+        env:
+          P555_DONOR: ${{ runner.temp }}/p555-original.apk
+        run: bash ci/oem/prepare.sh
+      - name: Verify genuine widget catalog on native home
+        env:
+          P555_TEST_NATIVE_HOME: '1'
+        run: bash ci/android11-runtime.sh
+      - name: Delete all temporary OEM material
+        if: always()
+        run: |
+          rm -f -- "$RUNNER_TEMP/p555-original.apk"
+          rm -rf -- "$RUNNER_TEMP/p555-oem-qualified"

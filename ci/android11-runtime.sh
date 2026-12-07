@@ -84,3 +84,7 @@ printf '%s\n' '### Android 11 infrastructure' 'API 30 boot, Settings launch and 
 if [ "${P555_TEST_OEM:-0}" = 1 ]; then
   bash ci/oem/run.sh
 fi
+if [ "${P555_TEST_NATIVE_HOME:-0}" = 1 ]; then
+  test "${P555_TEST_OEM:-0}" = 0
+  python3 ci/native-home/probe.py
+fi
